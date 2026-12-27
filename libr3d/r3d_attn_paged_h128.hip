@@ -1016,13 +1016,12 @@ template <int GQA, int W> struct waves_ok {
 
 int tok_per_block(int gqa, int waves) { return waves * (32 / (gqa > 0 ? gqa : 1)); }
 
-/* The decode entry's `splits` when the caller asked for the widest legal: enough workgroups to fill
- * a 16-CU card (two workgroups a CU at four waves a SIMD) and no more, on a doubling ladder. */
+/* Experimental candidate 001: raise only the decode split ceiling from 8 to 16. */
 int pick_splits(int tiles, int num_seqs, int kv_heads)
 {
     const long long blocks = (long long)tiles * num_seqs * kv_heads;
     int sp = 1;
-    while (sp < 8 && blocks * sp < 32) sp *= 2;
+    while (sp < 16 && blocks * sp < 32) sp *= 2;
     return sp;
 }
 
