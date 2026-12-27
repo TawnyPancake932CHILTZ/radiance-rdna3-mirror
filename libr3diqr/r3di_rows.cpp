@@ -89,12 +89,13 @@ static const RadOpSchema schemas[]={
  {"rope",ROW(pRope),ROW(oRope),"v2 multi-component rotary"},
  {"gemm_nt_q",ROW(pGemmNtQ),ROW(oGemmNtQ),"v2 IQR packed matrix product"},
  {"embed_lookup",ROW(pEmbedM),ROW(oEmbed),"v2 IQR compressed embedding"},
+ {"logits_gemm",ROW(pSignedLogits),ROW(oSignedLogits),"Signed int8 vocabulary projection, plain or FWHT128"},
  {"logits_gemm_vocab",ROW(pLogitsVocab),ROW(oLogitsVocab),"v2 width-class IQR vocabulary"},
  {"had_quant_act_i8g",ROW(pQuant),ROW(oQuant),"Unnormalised 128-wide Hadamard then grouped int8"},
  {"gated_had_quant_i8g",ROW(pGatedQuant),ROW(oGatedQuant),"BF16 gated product then Hadamard and grouped int8"},
 };
 extern "C" int r3di_rad_rmsnorm_had_quant_i8g(const RadArgs*,RadStream);
-static const RadConstraint crn[]={C_GE("M",1),C_GE("n",128),{ "n",RAD_C_LE,16384,nullptr },C_DIV("n",128),C_EQ("group",128),C_IN("dtype","bf16")};
+static const RadConstraint crn[]={C_GE("M",1),C_GE("n",128),{ "n",RAD_C_LE,16384,nullptr },C_DIV("n",128),C_IN("group","128 256"),C_IN("dtype","bf16")};
 extern "C" int r3di_rad_rope(const RadArgs*,RadStream);
 extern "C" int r3di_rad_rope_table(const RadArgs*,RadStream);
 static const RadConstraint crt[]={C_GE("M",1),C_GE("rot",2),C_DIV("rot",2),C_IN("dtype","f32 bf16")};
@@ -103,14 +104,19 @@ extern "C" int r3di_gemm(const RadArgs*,RadStream);
 extern "C" int64_t r3di_gemm_scratch(const RadArgs*);
 extern "C" int r3di_gated_gemm(const RadArgs*,RadStream);
 extern "C" int64_t r3di_gated_gemm_scratch(const RadArgs*);
-static const RadConstraint cgg[]={C_GE("M",1),{"M",RAD_C_LE,16,nullptr},C_DIV("N",256),C_DIV("K",256),C_EQ("group",128),C_IN("dtype","i8a8h"),C_IN("act","silu sigmoid")};
+static const RadConstraint cgg[]={C_GE("M",1),{"M",RAD_C_LE,16,nullptr},C_DIV("N",256),C_DIV("K",256),C_IN("group","128 256"),C_IN("dtype","i8a8h"),C_IN("act","silu sigmoid")};
 extern "C" int r3di_vocab(const RadArgs*,RadStream);
 extern "C" int64_t r3di_vocab_scratch(const RadArgs*);
-static const RadConstraint cg[]={C_GE("M",1),C_DIV("N",16),C_DIV("K",256),C_EQ("group",128),C_IN("dtype","i8a8 i8a8h")};
+extern "C" int r3di_logits(const RadArgs*,RadStream);
+extern "C" int r3di_rad_layout_iqr_signed_logits(const RadParam*,int,int,const RadEncoding*,const int*,const RadTensor*,int,RadLayout*);
+extern "C" int r3di_rad_relayout_iqr_signed_logits(const RadParam*,int,int,const RadEncoding*,const int*,const RadTensor*,int,void*,int64_t);
+extern "C" int r3di_rad_unrelayout_iqr_signed_logits(const RadParam*,int,int,const RadEncoding*,const int*,const void*,int64_t,const RadTensor*,int);
+static const RadConstraint csl[]={C_GE("M",1),C_GE("n_vocab",16),C_DIV("n_vocab",16),C_DIV("n_embd",128),C_IN("dtype","bf16")};
+static const RadConstraint cg[]={C_GE("M",1),C_DIV("N",16),C_DIV("K",256),C_IN("group","128 256"),C_IN("dtype","i8a8 i8a8h")};
 static const RadConstraint ce[]={C_DIV("n_embd",128),C_IN("dtype","bf16")};
 static const RadConstraint cv[]={C_DIV("n_embd",256),C_IN("dtype","bf16")};
-static const RadConstraint cq[]={C_DIV("n",128),C_EQ("group",128),C_IN("dtype","bf16")};
-static const RadConstraint cgate[]={C_DIV("n",128),C_EQ("group",128),C_IN("dtype","bf16"),C_IN("act","silu sigmoid")};
+static const RadConstraint cq[]={C_DIV("n",128),C_IN("group","128 256"),C_IN("dtype","bf16")};
+static const RadConstraint cgate[]={C_DIV("n",128),C_IN("group","128 256"),C_IN("dtype","bf16"),C_IN("act","silu sigmoid")};
 #define NT nullptr,0,nullptr
 extern "C" int r3di_dflash_conv(const RadArgs*,RadStream);
 static const RadConstraint cDflashConv[]={C_EQ("taps",2),C_EQ("group_size",16),C_DIV("hidden_size",128),C_IN("dtype","bf16")};
@@ -129,6 +135,8 @@ static const RadKernelInfo rows[]={
  ROW(cg),NT,nullptr,nullptr,r3di_gemm,r3di_gemm_scratch,r3di_rad_layout_iqr,r3di_rad_relayout_iqr,nullptr,r3di_rad_unrelayout_iqr},
  {"r3di_embed","embed_lookup","vocab","Packed U2 L12 trellis gather","128-wide unnormalised inverse Hadamard","BF16 RTNE",RAD_DOMAIN_DEVICE,60,
  ROW(ce),NT,nullptr,nullptr,r3di_rad_embed_lookup_iqr,nullptr,r3di_rad_layout_iqr_embed,r3di_rad_relayout_iqr_embed,r3d_shape_embed_lookup},
+ {"r3di_signed_logits","logits_gemm","vocab","Signed int8 vocabulary projection, plain or FWHT128","BF16 activation with the head's declared transform; packed codes and scales in one weight","F32 logits, no BF16 weight expansion",RAD_DOMAIN_DEVICE,70,
+ ROW(csl),NT,nullptr,nullptr,r3di_logits,nullptr,r3di_rad_layout_iqr_signed_logits,r3di_rad_relayout_iqr_signed_logits,r3d_shape_logits_gemm_bf16,r3di_rad_unrelayout_iqr_signed_logits},
  {"r3di_vocab","logits_gemm_vocab","vocab","Packed MAD width-class output head","3-6 bits, L16, run256","Upstream 16-bit activation quantization, F32 output",RAD_DOMAIN_DEVICE,60,
  ROW(cv),NT,nullptr,nullptr,r3di_vocab,r3di_vocab_scratch,r3di_rad_layout_iqr_vocab,r3di_rad_relayout_iqr_vocab,nullptr,r3di_rad_unrelayout_iqr_vocab},
  {"r3di_had_quant","had_quant_act_i8g","quant","Unnormalised FWHT128 then int8","Every group of every row","Scale max/127, all-zero scale1",RAD_DOMAIN_DEVICE,60,
@@ -182,14 +190,16 @@ extern "C" int r3di_gated_gemm_fallback(const RadArgs* a,RadStream stream){
  // M is the selected band's upper bound (for example 16 at actual M=1).
  if(!bytes||!a->scratch||a->scratch_bytes<bytes||!r3di_aligned(a->scratch,256)||m<1||m>16||m>r3di_geti_or(a,"M",0)||w.rank!=2||w.shape[0]!=n||w.shape[1]!=k)return RAD_E_SHAPE;
  if(!q.data||!s.data||q.dtype!=RAD_I8||s.dtype!=RAD_F32)return RAD_E_DTYPE;
+ const int64_t group=r3di_geti_or(a,"group",128);
+ if((group!=128&&group!=256)||k%group)return RAD_E_SHAPE;
  long long qm=0,sm=0;
- if(r3di_rows_pitch(&q,n/2,&qm)<n/2||qm!=m||r3di_rows_pitch(&s,n/256,&sm)<n/256||sm!=m)return RAD_E_SHAPE;
+ if(r3di_rows_pitch(&q,n/2,&qm)<n/2||qm!=m||r3di_rows_pitch(&s,n/(2*group),&sm)<n/(2*group)||sm!=m)return RAD_E_SHAPE;
  const char* act=r3di_gets(a,"act");if(!act|| (strcmp(act,"silu")&&strcmp(act,"sigmoid")))return RAD_E_INVAL;
  RadTensor tmp{};tmp.data=a->scratch;tmp.dtype=RAD_BF16;tmp.rank=2;tmp.shape[0]=m;tmp.shape[1]=n;rad_tensor_pack(&tmp);
  RadTensor gt[]={a->t[0],a->t[1],a->t[2],a->t[3],tmp};RadArgs ga=*a;ga.t=gt;ga.n_t=5;
  int rc=r3di_gemm(&ga,stream);if(rc)return rc;
  RadTensor qt[]={tmp,q,s,a->n_t>6?a->t[6]:RadTensor{}};
- RadParam p[]={RAD_INT("M",m),RAD_INT("n",n/2),RAD_INT("group",128),RAD_STR("dtype","bf16"),RAD_STR("act",act)};
+ RadParam p[]={RAD_INT("M",m),RAD_INT("n",n/2),RAD_INT("group",group),RAD_STR("dtype","bf16"),RAD_STR("act",act)};
  RadArgs qa{};qa.t=qt;qa.n_t=4;qa.p=p;qa.n_p=5;
  return r3di_rad_gated_had_quant_i8g(&qa,stream);
 }

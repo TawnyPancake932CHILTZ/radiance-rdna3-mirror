@@ -30,7 +30,7 @@ __global__ __launch_bounds__(GATED?256:128) void iqr_narrow(Ctx c,const int8_t* 
             r3di_fp8::i4v b={int(xp[0]),int(xp[1]),int(xp[2]),int(xp[3])};
             acc=__builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true,a,true,b,acc,false);
         }
-        const float act_scale=xs[(size_t)min(m0+r,M-1)*sld+kb];
+        const float act_scale=xs[(size_t)min(m0+r,M-1)*sld+(kb>>c.scale_shift)];
 #pragma unroll
         for(int j=0;j<8;++j) {
             const float scale=act_scale*fold_f32<F>(c,rt*16+2*j+h,kb);

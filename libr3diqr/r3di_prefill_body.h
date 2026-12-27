@@ -106,7 +106,7 @@ template <bool I8, int RB, class Pre, bool ROWF = false, uint32_t SB = kBlock>
 __device__ __forceinline__ void gemm_8a8_prefill_body(
     const uint8_t* __restrict__ A, const float* __restrict__ Sa, const uint8_t* __restrict__ W,
     const uint16_t* __restrict__ Sw, uint16_t* __restrict__ C, uint32_t M, uint32_t K, uint32_t N,
-    uint32_t a_ld, uint32_t sa_ld, uint32_t sw_ld, const Pre& pre,
+    uint32_t a_ld, uint32_t sa_ld, uint32_t sw_ld, const Pre& pre, uint32_t sa_shift = 0,
     const float* __restrict__ Rs = nullptr, const float* __restrict__ Cf = nullptr) {
     static_assert(I8 && ((RB == 32 && ROWF) || (RB == 0 && !ROWF)),
                   "gfx11 supports row-F32 and per-row BF16 IQR scales");
@@ -181,7 +181,7 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
     for (uint32_t i = 0; i < kPTW; ++i)
         w0[i] = stage8_load(wsrc + (size_t)i * ksuper * kTileBytes, true);
     s_as[0][tid % kPBM] = ssrc[0];
-    float scn = ssrc[min(1u, nkb - 1u)];
+    float scn = ssrc[min(1u, nkb - 1u) >> sa_shift];
 
     /* One staged K tile, the first or second half of scale block `kb`: publish the activation
      * tile (and in the second half the next block's scales), issue the next tile's loads, then four
@@ -196,7 +196,7 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
 #pragma unroll
         for (uint32_t i = 0; i < kPTW; ++i)
             nxt[i] = stage8_load(wsrc + ((size_t)i * ksuper + c1 / kSuperK) * kTileBytes, true);
-        if (half == kTPB - 1u) scn = ssrc[min(kb + 2u, nkb - 1u)];
+        if (half == kTPB - 1u) scn = ssrc[min(kb + 2u, nkb - 1u) >> sa_shift];
 #pragma unroll
         for (uint32_t ks = 0; ks < kPFK / kK; ++ks) {
             i2v bf[kPTA];
@@ -217,6 +217,7 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
         // The weight's scales for this block, read ahead of the two tiles that hide them: one bf16
         // for the block's 128 rows, or with I8 one per row, a lane's eight rows of a tile adjacent
         // in the tile-major [N/16][K/128][16] plane.
+        const uint32_t sk = kb >> sa_shift, snk = nkb >> sa_shift;
         float ws = 0.0f;
         uint4 w8lo[I8 && !RB ? kPTW : 1u], w8hi[I8 && !RB ? kPTW : 1u];
         float wb[RB == 8 ? kPTW : 1u];
@@ -224,15 +225,15 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
             ws = Cf[kb];
         } else if constexpr (RB == 32) {
             /* the wave's 32 rows hold one value: the first's, a wave-uniform load */
-            ws = bscale(Sw[((size_t)wt0 * nkb + kb) * 16u]);
+            ws = bscale(Sw[((size_t)wt0 * snk + sk) * 16u]);
         } else if constexpr (RB == 8) {
 #pragma unroll
             for (uint32_t i = 0; i < kPTW; ++i)
-                wb[i] = bscale(Sw[((size_t)(wt0 + i) * nkb + kb) * 16u + (lane >> 4) * 8u]);
+                wb[i] = bscale(Sw[((size_t)(wt0 + i) * snk + sk) * 16u + (lane >> 4) * 8u]);
         } else if constexpr (I8) {
 #pragma unroll
             for (uint32_t i = 0; i < kPTW; ++i) {
-                const uint16_t* s = Sw + ((size_t)(wt0 + i) * nkb + kb) * 16u;
+                const uint16_t* s = Sw + ((size_t)(wt0 + i) * snk + sk) * 16u;
                 w8lo[i] = *(const uint4*)s;
                 w8hi[i] = *(const uint4*)(s + 8u);
             }

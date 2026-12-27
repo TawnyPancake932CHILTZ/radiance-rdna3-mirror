@@ -42,6 +42,8 @@ struct Ctx {
     const uint8_t* S;       /* the scale buffer */
     const int8_t* tab;      /* the form's table, staged in LDS */
     uint32_t N, nkb;
+    uint32_t snk;           /* scale groups a row: nkb at group 128, nkb / 2 at group 256 */
+    uint32_t scale_shift;   /* 0: one scale per 128 K; 1: one per two FWHT128 blocks */
     uint32_t run_tiles;     /* a trellis run's 16-row tiles */
 };
 
@@ -110,12 +112,13 @@ __device__ __forceinline__ uint32_t bf16_bits(float x) {
 /* A row's own scale for 128-K block kb, as bf16 bits. */
 template <class F>
 __device__ __forceinline__ uint32_t own_scale(const Ctx& c, uint32_t r, uint32_t kb) {
-    const size_t i = ((size_t)(r / 16u) * c.nkb + kb) * 16u + r % 16u;
+    const uint32_t sk = kb >> c.scale_shift;
+    const size_t i = ((size_t)(r / 16u) * c.snk + sk) * 16u + r % 16u;
     if constexpr (F::SC == kBf16) {
         return ((const uint16_t*)c.S)[i];
     } else {
         constexpr Form f{ F::KIND, F::B, F::LV, F::L, F::LRB, F::SC, 0 };
-        const float* s2 = (const float*)(c.S + s2_off(f, c.N, (int64_t)c.nkb * 128));
+        const float* s2 = (const float*)(c.S + s2_off(f, c.N, (int64_t)c.snk * 128));
         return bf16_bits(s2[F::SC == kE4m3Row ? r : 0u] * e4m3(c.S[i]));
     }
 }
@@ -124,8 +127,8 @@ template <class F>
 __device__ __forceinline__ uint32_t fold_scale(const Ctx& c, uint32_t r, uint32_t kb) {
     if constexpr (F::LRB != 0) {
         constexpr Form f{ F::KIND, F::B, F::LV, F::L, F::LRB, F::SC, 0 };
-        const uint16_t* bp = (const uint16_t*)(c.S + blk_off(f, c.N, (int64_t)c.nkb * 128));
-        return bp[(size_t)(r >> F::LRB) * c.nkb + kb];
+        const uint16_t* bp = (const uint16_t*)(c.S + blk_off(f, c.N, (int64_t)c.snk * 128));
+        return bp[(size_t)(r >> F::LRB) * c.snk + (kb >> c.scale_shift)];
     } else {
         return own_scale<F>(c, r, kb);
     }
@@ -138,7 +141,7 @@ __device__ __forceinline__ float fold_f32(const Ctx& c, uint32_t r, uint32_t kb)
     if constexpr (F::SC == kRowF32) {
         constexpr Form f{ F::KIND, F::B, F::LV, F::L, F::LRB, F::SC, 0 };
         (void)r;
-        return ((const float*)(c.S + cf_off(f, c.N, (int64_t)c.nkb * 128)))[kb];
+        return ((const float*)(c.S + cf_off(f, c.N, (int64_t)c.snk * 128)))[kb >> c.scale_shift];
     } else {
         return bscale(fold_scale<F>(c, r, kb));
     }

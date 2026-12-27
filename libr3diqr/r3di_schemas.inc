@@ -22,6 +22,17 @@ static const RadOperandSpec oGemmNtQ[] = {
     { "a_sum",   RAD_OPD_IN,     1 },
     { "b_ref",   RAD_OPD_WEIGHT, 1 },
 };
+static const RadParamSpec pSignedLogits[] = {
+    { "M",       RAD_P_INT, RAD_REQUIRED },
+    { "n_vocab", RAD_P_INT, RAD_REQUIRED },
+    { "n_embd",  RAD_P_INT, RAD_REQUIRED },
+    { "dtype",   RAD_P_STR, RAD_REQUIRED },
+};
+static const RadOperandSpec oSignedLogits[] = {
+    { "x",      RAD_OPD_IN,     0 },
+    { "lm_head", RAD_OPD_WEIGHT, 0 },
+    { "logits", RAD_OPD_OUT,    0 },
+};
 static const RadParamSpec pEmbedM[] = {
     { "M",       RAD_P_INT, RAD_REQUIRED },
     { "n_embd",  RAD_P_INT, RAD_REQUIRED },

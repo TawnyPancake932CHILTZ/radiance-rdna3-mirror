@@ -52,7 +52,7 @@ int signed_bits(uint32_t dt) {
 
 /* The scale plane a form reads: one bf16 per [1 x 128], or E4M3 per [1 x 128] under an f32 or bf16
  * second level for the tensor or the row. */
-bool scale_form(const RadEncoding* enc, int want_planes, uint32_t* out) {
+bool scale_form(const RadEncoding* enc, int want_planes, uint32_t* out, int64_t group = 128) {
     const RadEncPlane* sc = rad_enc_plane(enc, "scale");
     const RadEncPlane* s2 = rad_enc_plane(enc, "scale.1");
     /* one f32 a row (block [1 x whole]), with a "scale.col" f32 a [whole x 128] or none */
@@ -66,6 +66,18 @@ bool scale_form(const RadEncoding* enc, int want_planes, uint32_t* out) {
         *out = kRowF32;
         return true;
     }
+    if (group == 256) {
+        /* IQ8R: u8 per (row, 256) under one bf16 scale a row. Relayout folds the two levels
+         * into the same bf16 tile-major scale buffer used by the group-128 kernels. */
+        if (!sc || sc->kind != RAD_PLANE_TILED || sc->block[0] != 1 || sc->block[1] != 256 ||
+            sc->dtype != RAD_U8 || !s2 || s2->kind != RAD_PLANE_TILED ||
+            s2->dtype != RAD_BF16 || s2->block[0] != 1 || s2->block[1] != 0 ||
+            enc->n_planes != want_planes + 1)
+            return false;
+        *out = kBf16;
+        return true;
+    }
+    if (group != 128) return false;
     if (!sc || sc->kind != RAD_PLANE_TILED || sc->block[0] != 1 || sc->block[1] != 128) return false;
     if (!s2) {
         if (sc->dtype != RAD_BF16 || enc->n_planes != want_planes) return false;
@@ -82,10 +94,11 @@ bool scale_form(const RadEncoding* enc, int want_planes, uint32_t* out) {
 
 /* Which IQR form `enc` is at transform `tr`, and the entries its table holds. Int8 codes are not
  * one: the int8 GEMMs read them as they are. */
-bool classify(const RadEncoding* enc, const char* tr, Form* f, int64_t* entries) {
+bool classify(const RadEncoding* enc, const char* tr, Form* f, int64_t* entries, int64_t group = 128) {
     *f = Form{};
     *entries = 0;
     if (!enc || std::strncmp(enc->transform, tr, RAD_ENC_STR) != 0) return false;
+    if (group != 128 && !rad_enc_is(enc, "affine")) return false;
     const RadEncPlane& cp = enc->plane[0];
     if (std::strncmp(cp.role, "codes", RAD_ENC_STR) != 0) return false;
     if (rad_enc_is(enc, "trellis")) {
@@ -132,6 +145,12 @@ bool classify(const RadEncoding* enc, const char* tr, Form* f, int64_t* entries)
         *entries = gr->extent[0];
         return true;
     }
+    if (cp.dtype == RAD_I8 && cp.block[1] == 1) {
+        if (!scale_form(enc, 2, &sc, group) || sc != kBf16) return false;
+        f->kind = kSigned;
+        f->bits = 8;
+        return true;
+    }
     if (const int b = signed_bits(cp.dtype)) {
         if (!scale_form(enc, 2, &sc) || sc != kBf16) return false;
         f->kind = kSigned; f->bits = (uint32_t)b;
@@ -159,7 +178,7 @@ bool classify(const RadEncoding* enc, const char* tr, Form* f, int64_t* entries)
     return false;
 }
 
-struct Geom { long long N, K, nkb; };
+struct Geom { long long N, K, nkb, group; };
 
 /* tcq_code=mad's value of state `st`: bytesum((st * A + B) mod 2^32 & 0x3F3F3F3F) - 126, the
  * product from the low 24 bits of each factor (libquant's grid_tcq_mad_values). */
@@ -172,9 +191,10 @@ int geom(const RadParam* p, int n_p, Geom* g) {
     g->N = r3di_pgeti_or(p, n_p, "N", 0);
     g->K = r3di_pgeti_or(p, n_p, "K", 0);
     if (g->N <= 0 || g->K <= 0) return RAD_E_SHAPE;
-    if (r3di_pgeti_or(p, n_p, "group", 128) != 128) return RAD_E_SHAPE;
-    if (g->N % 16 || g->K % 128) return RAD_E_SHAPE;
-    g->nkb = g->K / 128;
+    g->group = r3di_pgeti_or(p, n_p, "group", 128);
+    if (g->group != 128 && g->group != 256) return RAD_E_SHAPE;
+    if (g->N % 16 || g->K % g->group) return RAD_E_SHAPE;
+    g->nkb = g->K / g->group;
     return RAD_OK;
 }
 
@@ -219,7 +239,7 @@ int weight_view(const RadParam* p, int n_p, const RadEncoding* enc, const int* s
     if (rc != RAD_OK) return rc;
     const char* d = r3di_pgets(p, n_p, "dtype");
     const bool rot = d && std::strcmp(d, "i8a8h") == 0;
-    if (!classify(enc, rot ? "fwht128" : "", f, entries) || !built(word(*f))) return RAD_E_DTYPE;
+    if (!classify(enc, rot ? "fwht128" : "", f, entries, g->group) || !built(word(*f))) return RAD_E_DTYPE;
     if (!planes_of(enc, sel, pl, n, v) || !v->codes) return RAD_E_SHAPE;
     const bool aux = f->kind != kSigned;
     if (aux != (v->aux != nullptr) || (f->kind == kTrellisMad) != (v->mad != nullptr))
@@ -354,6 +374,7 @@ int weight_relayout(const Form& f, const Geom& g, int64_t entries, const Planes&
     const uint8_t* c0p = (const uint8_t*)v.codes->data;
     const uint8_t* end = c0p + rb * g.N;
     const long long ub = unit_bytes(f), lb = lane_bits(f) / 8;
+    const long long nkb = g.K / 128; /* codes keep FWHT128 units; only scales use g.group */
     /* Which codes refuse, for the forms whose check is the code alone. */
     std::vector<uint8_t> refuse;
     if (f.kind == kSigned || f.kind == kTable || f.kind == kGrid) {
@@ -372,11 +393,11 @@ int weight_relayout(const Form& f, const Geom& g, int64_t entries, const Planes&
             /* A trellis tile is a transpose of its codes, done a unit at a time in vector
              * registers (r3di_hsimd.h). */
             if (tr) {
-                r3di_hsimd::iqr_trellis_tile(rows, rb, B, g.nkb, d + rt * g.nkb * ub);
+                r3di_hsimd::iqr_trellis_tile(rows, rb, B, nkb, d + rt * nkb * ub);
                 continue;
             }
-            for (long long kb = 0; kb < g.nkb; ++kb) {
-                uint8_t* u = d + (rt * g.nkb + kb) * ub;
+            for (long long kb = 0; kb < nkb; ++kb) {
+                uint8_t* u = d + (rt * nkb + kb) * ub;
                 if (f.kind == kZero)
                     for (int r = 0; r < 16; ++r)
                         zero[r] = (int)rad_load_bits(r3di_enc::row(*v.aux, rt * 16 + r), zb, kb);
@@ -473,7 +494,14 @@ int weight_unrelayout(const Form& f, const Geom& g, int64_t entries, const Plane
 /* The bf16 bits of a row's scale for block kb: the plane's own, or the E4M3 times its second level
  * rounded to nearest even (libquant's grid_tcq_settle). */
 uint16_t own_scale(const Form& f, const Planes& v, long long r, long long kb) {
-    if (f.scale == kBf16) return ((const uint16_t*)r3di_enc::row(*v.scale, r))[kb];
+    if (f.scale == kBf16 && !v.scale2) return ((const uint16_t*)r3di_enc::row(*v.scale, r))[kb];
+    if (f.scale == kBf16) {
+        const float x = (float)r3di_enc::row(*v.scale, r)[kb] *
+                        rad_load_f32(v.scale2->data, v.scale2->dtype, r);
+        uint32_t u;
+        std::memcpy(&u, &x, 4);
+        return (uint16_t)((u + 0x7fff + ((u >> 16) & 1)) >> 16);
+    }
     const uint8_t e = r3di_enc::row(*v.scale, r)[kb];
     const float s2 = rad_load_f32(v.scale2->data, v.scale2->dtype, f.scale == kE4m3Row ? r : 0);
     const float x = s2 * rad_fp8e4m3_to_f32(e);
@@ -490,7 +518,7 @@ int scale_view(const RadParam* p, int n_p, const RadEncoding* enc, const int* se
     const char* d = r3di_pgets(p, n_p, "dtype");
     const bool rot = d && std::strcmp(d, "i8a8h") == 0;
     int64_t entries = 0;
-    if (!classify(enc, rot ? "fwht128" : "", f, &entries) || !built(word(*f))) return RAD_E_DTYPE;
+    if (!classify(enc, rot ? "fwht128" : "", f, &entries, g->group) || !built(word(*f))) return RAD_E_DTYPE;
     if (!planes_of(enc, sel, pl, n, v) || !v->scale || v->codes || v->aux) return RAD_E_SHAPE;
     if (f->scale == kRowF32) {
         if (v->scale2 || !r3di_enc::dims(*v->scale, g->N, 1)) return RAD_E_SHAPE;
@@ -498,16 +526,17 @@ int scale_view(const RadParam* p, int n_p, const RadEncoding* enc, const int* se
         if ((rad_enc_plane(enc, "scale.col") != nullptr) != (v->colf != nullptr)) return RAD_E_SHAPE;
         return RAD_OK;
     }
-    if ((f->scale != kBf16) != (v->scale2 != nullptr)) return RAD_E_SHAPE;
+    const bool folded_iq8r = f->scale == kBf16 && v->scale2 && v->scale->dtype == RAD_U8;
+    if ((f->scale != kBf16) != (v->scale2 != nullptr) && !folded_iq8r) return RAD_E_SHAPE;
     if (!r3di_enc::dims(*v->scale, g->N, g->nkb)) return RAD_E_SHAPE;
     if (v->scale2 && (v->scale2->rank != 2 || v->scale2->shape[1] != 1 ||
-                      v->scale2->shape[0] != (f->scale == kE4m3Row ? g->N : 1)))
+                      v->scale2->shape[0] != ((f->scale == kE4m3Row || folded_iq8r) ? g->N : 1)))
         return RAD_E_SHAPE;
     return RAD_OK;
 }
 
 int scale_relayout(const Form& f, const Geom& g, const Planes& v, uint8_t* d, int64_t bytes) {
-    if (bytes != scale_bytes(f, g.N, g.K) || !v.scale->data) return RAD_E_SHAPE;
+    if (bytes != scale_bytes(f, g.N, g.nkb * 128) || !v.scale->data) return RAD_E_SHAPE;
     std::memset(d, 0, (size_t)bytes);
     if (f.scale == kRowF32) {
         float* rs = (float*)d;
@@ -520,7 +549,8 @@ int scale_relayout(const Form& f, const Geom& g, const Planes& v, uint8_t* d, in
     for (long long r = 0; r < g.N; ++r)
         for (long long kb = 0; kb < g.nkb; ++kb) {
             const long long i = tile_major(r, kb, g.nkb);
-            if (f.scale == kBf16) ((uint16_t*)d)[i] = ((const uint16_t*)r3di_enc::row(*v.scale, r))[kb];
+            if (f.scale == kBf16 && v.scale2) ((uint16_t*)d)[i] = own_scale(f, v, r, kb);
+            else if (f.scale == kBf16) ((uint16_t*)d)[i] = ((const uint16_t*)r3di_enc::row(*v.scale, r))[kb];
             else d[i] = r3di_enc::row(*v.scale, r)[kb];
         }
     if (f.scale != kBf16) {
@@ -544,7 +574,9 @@ int scale_relayout(const Form& f, const Geom& g, const Planes& v, uint8_t* d, in
 
 int scale_unrelayout(const Form& f, const Geom& g, const Planes& v, const uint8_t* s,
                      int64_t bytes) {
-    if (bytes != scale_bytes(f, g.N, g.K) || !v.scale->data) return RAD_E_SHAPE;
+    if (bytes != scale_bytes(f, g.N, g.nkb * 128) || !v.scale->data) return RAD_E_SHAPE;
+    /* IQ8R's folded bf16 product cannot be separated back into its u8 and bf16 levels. */
+    if (f.scale == kBf16 && v.scale2) return RAD_E_UNSUPPORTED;
     if (f.scale == kRowF32) {
         const float* rs = (const float*)s;
         const float* cf = (const float*)(s + cf_off(f, g.N, g.K));
@@ -598,7 +630,7 @@ extern "C" int r3di_rad_layout_iqr(const RadParam* p, int n_p, int operand, cons
     if (operand == IL_BSCALE) {
         const int rc = scale_view(p, n_p, enc, sel, pl, n, &g, &f, &v);
         if (rc != RAD_OK) return rc;
-        lfill(out, "r3di.iqr.s", R3DI_DT_IQR_S | word(f), g.N, g.nkb, scale_bytes(f, g.N, g.K));
+        lfill(out, "r3di.iqr.s", R3DI_DT_IQR_S | word(f), g.N, g.nkb, scale_bytes(f, g.N, g.nkb * 128));
         return RAD_OK;
     }
     return RAD_E_UNSUPPORTED;
@@ -646,6 +678,77 @@ extern "C" int r3di_rad_unrelayout_iqr(const RadParam* p, int n_p, int operand,
         return scale_unrelayout(f, g, v, (const uint8_t*)src, src_bytes);
     }
     return RAD_E_UNSUPPORTED;
+}
+
+/* ==================================================================== signed FWHT128 logits head
+ *
+ * logits_gemm has one weight operand, unlike gemm_nt_q's separate code and scale operands. Keep
+ * the established packed code layout and append its tile-major BF16 scales in the same allocation.
+ * Only the affine signed-int8 group-128 head is admitted, either untransformed or FWHT128-rotated;
+ * plain BF16 and unrelated quantised heads must continue to their own implementations. */
+namespace {
+int signed_logits_view(const RadParam* p, int n_p, int operand, const RadEncoding* enc,
+                       const int* sel, const RadTensor* pl, int n, Geom* g, Form* f, Planes* v) {
+    if (operand != 1) return RAD_E_UNSUPPORTED;
+    RadParam q[4]{};
+    q[0].key = "N"; q[0].kind = RAD_P_INT; q[0].ival = r3di_pgeti_or(p, n_p, "n_vocab", 0);
+    q[1].key = "K"; q[1].kind = RAD_P_INT; q[1].ival = r3di_pgeti_or(p, n_p, "n_embd", 0);
+    q[2].key = "group"; q[2].kind = RAD_P_INT; q[2].ival = 128;
+    q[3].key = "dtype"; q[3].kind = RAD_P_STR; q[3].sval = "i8a8h";
+    int rc = geom(q, 4, g);
+    if (rc != RAD_OK) return rc;
+    int64_t entries = 0;
+    const bool rot = enc && std::strncmp(enc->transform, "fwht128", RAD_ENC_STR) == 0;
+    if (enc && enc->transform[0] && !rot) return RAD_E_DTYPE;
+    if (!classify(enc, rot ? "fwht128" : "", f, &entries, 128) || f->kind != kSigned || f->bits != 8 ||
+        f->scale != kBf16 || f->lrun != 0 || !built(word(*f))) return RAD_E_DTYPE;
+    f->rot = rot ? 1u : 0u;
+    if (!planes_of(enc, sel, pl, n, v) || !v->codes || !v->scale || v->scale2 || v->aux ||
+        v->mad || v->colf) return RAD_E_SHAPE;
+    if (!r3di_enc::dims(*v->codes, g->N, g->K) ||
+        !r3di_enc::dims(*v->scale, g->N, g->K / 128)) return RAD_E_SHAPE;
+    return RAD_OK;
+}
+}
+
+extern "C" int r3di_rad_layout_iqr_signed_logits(const RadParam* p, int n_p, int operand,
+                                                  const RadEncoding* enc, const int* sel,
+                                                  const RadTensor* pl, int n, RadLayout* out) {
+    if (!out) return RAD_E_INVAL;
+    Geom g; Form f; Planes v;
+    int rc = signed_logits_view(p, n_p, operand, enc, sel, pl, n, &g, &f, &v);
+    if (rc != RAD_OK) return rc;
+    lfill(out, "r3di.iqr.signed-logits", R3DI_DT_IQR_W | word(f), g.N, g.K,
+          weight_bytes(f, g.N, g.K) + scale_bytes(f, g.N, g.K));
+    return RAD_OK;
+}
+
+extern "C" int r3di_rad_relayout_iqr_signed_logits(const RadParam* p, int n_p, int operand,
+                                                    const RadEncoding* enc, const int* sel,
+                                                    const RadTensor* pl, int n, void* dst,
+                                                    int64_t dst_bytes) {
+    Geom g; Form f; Planes v;
+    int rc = signed_logits_view(p, n_p, operand, enc, sel, pl, n, &g, &f, &v);
+    if (rc != RAD_OK) return rc;
+    const int64_t wb = weight_bytes(f, g.N, g.K), sb = scale_bytes(f, g.N, g.K);
+    if (dst_bytes != wb + sb) return RAD_E_SHAPE;
+    rc = weight_relayout(f, g, 0, v, (uint8_t*)dst, wb);
+    if (rc != RAD_OK) return rc;
+    return scale_relayout(f, g, v, (uint8_t*)dst + wb, sb);
+}
+
+extern "C" int r3di_rad_unrelayout_iqr_signed_logits(const RadParam* p, int n_p, int operand,
+                                                      const RadEncoding* enc, const int* sel,
+                                                      const void* src, int64_t src_bytes,
+                                                      const RadTensor* pl, int n) {
+    Geom g; Form f; Planes v;
+    int rc = signed_logits_view(p, n_p, operand, enc, sel, pl, n, &g, &f, &v);
+    if (rc != RAD_OK) return rc;
+    const int64_t wb = weight_bytes(f, g.N, g.K), sb = scale_bytes(f, g.N, g.K);
+    if (src_bytes != wb + sb) return RAD_E_SHAPE;
+    rc = weight_unrelayout(f, g, 0, v, (const uint8_t*)src, wb);
+    if (rc != RAD_OK) return rc;
+    return scale_unrelayout(f, g, v, (const uint8_t*)src + wb, sb);
 }
 
 /* ==================================================================== embed_lookup's table

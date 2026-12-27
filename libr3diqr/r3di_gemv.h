@@ -41,7 +41,7 @@ __global__ __launch_bounds__((GATED?2:1)*KW*32) void iqr_gemv(Ctx c,const int8_t
             int v=bias;
 #pragma unroll
             for(int e=0;e<4;++e)v=__builtin_amdgcn_sudot4(false,(int)hash[q][e],true,(int)xx[e],v,false);
-            const float scale=xs[kb]*fold_f32<F>(c,rt*16+q,kb);
+            const float scale=xs[kb>>c.scale_shift]*fold_f32<F>(c,rt*16+q,kb);
             acc[q]=fmaf(float(v),scale,acc[q]);
         }
         if(kb+KW<c.nkb)cur=next;

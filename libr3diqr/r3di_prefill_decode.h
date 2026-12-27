@@ -95,10 +95,11 @@ void iqr_prefill_kernel(IqrPre<F> pre, const uint8_t* __restrict__ A, const floa
         constexpr Form f{ F::KIND, F::B, F::LV, F::L, F::LRB, F::SC, 0 };
         const uint8_t* const sb = pre.c.S;
         gemm_8a8_prefill_body<true, 32, IqrPre<F>, true>(
-            A, Sa, W, Sw, C, M, K, N, a_ld, sa_ld, sw_ld, pre, (const float*)sb,
+            A, Sa, W, Sw, C, M, K, N, a_ld, sa_ld, sw_ld, pre, pre.c.scale_shift, (const float*)sb,
             (const float*)(sb + cf_off(f, N, K)));
     } else {
-        gemm_8a8_prefill_body<true, RB>(A, Sa, W, Sw, C, M, K, N, a_ld, sa_ld, sw_ld, pre);
+        gemm_8a8_prefill_body<true, RB>(A, Sa, W, Sw, C, M, K, N, a_ld, sa_ld, sw_ld, pre,
+                                        pre.c.scale_shift);
     }
 }
 

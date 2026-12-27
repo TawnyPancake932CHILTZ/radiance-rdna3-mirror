@@ -218,6 +218,8 @@ __device__ __forceinline__ void vocab_tile(const Head& h, const Cls& cl, uint32_
     c.S = cl.S;
     c.N = cl.N;
     c.nkb = h.nkb;
+    c.snk = h.nkb;
+    c.scale_shift = 0;
     c.run_tiles = 256u / 16u;
     uint8_t* const tr = s_tr + wave * kTrBytes;
 

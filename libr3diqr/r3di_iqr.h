@@ -2,9 +2,10 @@
  * reordered for the GEMMs that decode them, never widened. Pure C++ (no HIP), shared by the layout
  * hooks (r3di_iqr_layout.cpp) and the kernels (r3di_gemm_iqr.hip).
  *
- * Every form is an int8 value per weight times a scale per (row, 128 K), the int8 grid IQ8R's GEMMs
- * read, and every form's int8 value is a function of its codes alone, so a kernel decodes it where
- * it reads it:
+ * Every form is an int8 value per weight times a scale per (row, 128 K), except signed IQ8R's
+ * group-256 form: its u8 × bf16 levels are folded to one bf16 scale per (row, 256 K) at relayout,
+ * while its codes and FWHT units remain 128 columns wide. The int8 grid IQ8R's GEMMs read, and
+ * every form's int8 value is a function of its codes alone, so a kernel decodes it where it reads it:
  *   - Signed   iB codes, the value itself (B = 2..7);
  *   - Zero     uB codes less a zero per (row, 128) (u6 codes under a u6 zero in IQ6R);
  *   - Table    uB codes indexing a table of up to 2^B int8 values (IQR-V1's scalar codebooks);
@@ -29,8 +30,8 @@
  *
  * ---- the codes: lane segments ------------------------------------------------------------------
  *
- * The unit is a 16-row x 128-K tile, one scale block of one 16-row tile (tile rt, block kb at unit
- * rt * K/128 + kb). A unit is 32 lane segments of lane_bits() each, back to back: lane l holds
+ * The unit is a 16-row x 128-K tile (tile rt, block kb at unit rt * K/128 + kb), independent of the
+ * scale group. A unit is 32 lane segments of lane_bits() each, back to back: lane l holds
  * columns 4l .. 4l + 3 of the block for the tile's 16 rows, so a lane's four values of a row are
  * one sudot4 against four activation bytes, and a 16-row x 128-K int8 tile in WMMA fragment order
  * is one LDS transpose away (r3di_iqr_dec.h). Within a segment:
@@ -50,7 +51,7 @@
  * Trellis: 2^L; TrellisMad: A and B alone as two u32, the values being computed from them where
  * they are read and the stored table regenerated on the way back) or, for Zero, its zero plane as
  * u8 in the scale order below. The scale buffer is
- * tile-major, [N/16][K/128][16]: the 16 rows of a tile side by side for one 128-K block, as the
+ * tile-major, [N/16][K/group][16]: the 16 rows of a tile side by side for one scale block, as the
  * int8 GEMMs' (r3di_fp8_layout.cpp): bf16, or E4M3 bytes followed at s2_off() by the second level as
  * f32 (one, or one a row) and, with rb > 1, at blk_off() the bf16 block scale B per [N/rb][K/128].
  */
@@ -167,7 +168,8 @@ R3DI_IQR_HD constexpr int64_t tile_major(int64_t r, int64_t kb, int64_t nkb) {
  X(kTrellisMad, 4, 0, 16, 0, kRowF32) \
  X(kTrellisMad, 5, 0, 16, 0, kRowF32) \
  X(kTrellisMad, 6, 0, 16, 0, kRowF32) \
- X(kTrellisMad, 5, 0, 16, 0, kBf16)
+ X(kTrellisMad, 5, 0, 16, 0, kBf16) \
+ X(kSigned, 8, 0, 0, 0, kBf16)
 
 R3DI_IQR_HD constexpr uint32_t kernel_word(uint32_t w) {
     return word(Form{ form(w).kind, form(w).bits, form(w).lv, form(w).L, form(w).lrb,
