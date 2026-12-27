@@ -57,6 +57,7 @@ struct SinkAlt {
 
 class Sink {
 public:
+    std::shared_ptr<mm::PromptMedia> media;
     /* `capacity` is rounded up to a power of two. 8192 tokens is 80 s of slack at 100 tok/s, far
      * more than a live consumer falls behind. Overflow fails the request rather than dropping
      * tokens from the middle of the stream. */
@@ -150,6 +151,8 @@ public:
 
     /* The engine's request id, so a dropped connection can reach IScheduler::cancel. */
     uint64_t id = 0;
+    // Immutable before submission; joins scheduler metrics to the public response.
+    std::string response_id;
 
     /* An embedding request's pooled vector; empty for generating requests. Written once by the
      * engine before the request finishes and read only after done(): finish()'s release store

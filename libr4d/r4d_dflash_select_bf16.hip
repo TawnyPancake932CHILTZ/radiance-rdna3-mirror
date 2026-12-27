@@ -70,7 +70,7 @@ __device__ __forceinline__ void r4d_dflash_select_body(
   constexpr int CPW = (DSL_MAX_K + DSL_WAVES - 1) / DSL_WAVES;
 
   for (int l = 0; l < steps; ++l) {
-    const long row = (long)s * steps + l;
+    const int64_t row = (int64_t)s * steps + l;
     // Candidate ids and unary scores do not depend on the predecessor, so load them first,
     // overlapping the codebook row fetch. A wave past K re-reads the last candidate and scores
     // nothing.
@@ -79,16 +79,16 @@ __device__ __forceinline__ void r4d_dflash_select_body(
 #pragma unroll
     for (int i = 0; i < CPW; ++i) {
       const int c = wave + i * DSL_WAVES;
-      const long at = row * cand_ld + (c < K ? c : K - 1);
+      const int64_t at = row * cand_ld + (c < K ? c : K - 1);
       cid[i] = cand[at];
       un[i]  = unary[at];
     }
     // Step 0's predecessor is the committed anchor; later steps use the previous pick, left in
     // LDS by thread 0 before the barrier that ended that step.
-    const int pid = (l == 0) ? anchor[(long)s * anchor_stride] : spid;
+    const int pid = (l == 0) ? anchor[(int64_t)s * anchor_stride] : spid;
     const bool pid_ok = pid >= 0 && pid < V;
 
-    const r4d_u16* __restrict__ prow = pred + (long)(pid_ok ? pid : 0) * R;
+    const r4d_u16* __restrict__ prow = pred + (int64_t)(pid_ok ? pid : 0) * R;
     /* hp absent means ones: the predecessor's row is used as is, without reading a plane. */
     if (!pid_ok) {
       for (int r = tid; r < R; r += DSL_THREADS) sa[r] = 0.0f;
@@ -110,7 +110,7 @@ __device__ __forceinline__ void r4d_dflash_select_body(
       const int c = wave + i * DSL_WAVES;
       if (c < K) {
         const bool ok = cid[i] >= 0 && cid[i] < V;
-        const r4d_u16* __restrict__ srow = succ + (long)(ok ? cid[i] : 0) * R;
+        const r4d_u16* __restrict__ srow = succ + (int64_t)(ok ? cid[i] : 0) * R;
         float acc = 0.0f;
 #pragma unroll 8
         for (int r = lane; r < R; r += DSL_WAVE) acc += sa[r] * r4d_bf2f(srow[r]);
@@ -130,7 +130,7 @@ __device__ __forceinline__ void r4d_dflash_select_body(
         if (ssc[c] > bv) { bv = ssc[c]; best = c; }
       const int tok = cand[row * cand_ld + best];
       spid = tok;
-      out[(long)s * out_ld + l] = tok;
+      out[(int64_t)s * out_ld + l] = tok;
     }
     // The next step reads spid and overwrites sa, which other threads may still be reading.
     __syncthreads();

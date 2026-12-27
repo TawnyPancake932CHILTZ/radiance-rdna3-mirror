@@ -11,6 +11,7 @@
  */
 #include <algorithm>
 #include <cstdint>
+#include "../device/cpu_span.h"
 #include <chrono>
 #include <functional>
 #include <unordered_map>
@@ -19,14 +20,29 @@
 #include <cstdio>
 #include <cstdlib>
 #include "ctx.h"
+#include "mm/cpu_cancel.h"
 #include "device/device.h"
 #include "kvstream/bind.h"
 #include "util/simd.h"
 #include "wtab.h"
 
 #include <cstring>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 namespace rad {
+static thread_local const std::atomic<bool>* cpu_cancel_token=nullptr;
+void cpu_encoder_cancel_token(const std::atomic<bool>* token) { cpu_cancel_token=token; }
+#if defined(RAD_USE_HIP_RUNTIME)
+int hip_op_clock_issue(bool,unsigned,const char*,const char*,const RadArgs*,RadStream);
+#endif
+#if defined(_WIN32) && defined(RAD_USE_HIP_RUNTIME)
+int hip_attention_copy_probe(unsigned, RadLaunchFn, const RadArgs*, RadStream);
+int hip_gemm_wall_probe(unsigned,const char*,RadLaunchFn,const RadArgs*,RadStream);
+#endif
 
 /* Column slice: `cols` narrows the last dimension and leaves every stride alone, so the declared
  * width stays the row pitch. This reads a fused projection without a copy (q and the attention
@@ -306,8 +322,15 @@ int Ctx::bind_weight_tables() {
 }
 
 static const bool g_dbg_issue = std::getenv("RADIANCE_DEBUG_ISSUE") != nullptr;
-/* RADIANCE_DEBUG_ISSUE: entries walked and wall time spent in weight-table refreshes, reported
- * separately from the rest of `own`. */
+static const int64_t g_dbg_window = [] {
+    const char* p=std::getenv("RADIANCE_DEBUG_ISSUE_WINDOW");
+    const int64_t n=p?std::strtoll(p,nullptr,10):200000;
+    return n>=1000 && n<=200000?n:int64_t(200000);
+}();
+/* THE WEIGHT-TABLE WALK, charged separately from the rest of `own`. A grouped-GEMM operand names a
+ * run of experts; the first issue walks every entry and later ones the entries the mover changed
+ * (WeightTable::pend). Two counters -- entries walked, and the wall time of the walks -- so that
+ * cost is read directly rather than inferred from the difference between two builds. */
 static double g_wtab_us = 0.0, g_wtab_us_p = 0.0;
 static long   g_wtab_e  = 0,   g_wtab_e_p  = 0;
 
@@ -532,6 +555,8 @@ static long   g_iss_n   = 0;
  * after_op runs on the op's stream, where "every reader of this weight is behind us" can be
  * recorded. */
 int Ctx::issue(rad_op h, const RadOperand* opd, int n_opd, int64_t n) {
+    if(cpu_cancel_token && cpu_cancel_token->load(std::memory_order_relaxed))
+        return abort_step_msg(h,RAD_E_STATE,"CPU image encoding cancelled");
     if (!staging_) {
         const int rc = issue_body(h, opd, n_opd, n);
         if (rc < 0 || (size_t)h >= plans_.size() || plans_[h].lora_site < 0) return rc;
@@ -1120,6 +1145,21 @@ int Ctx::issue_body(rad_op h, const RadOperand* opd, int n_opd, int64_t n) {
     if (host_paused) tape_pause(true);
     const int rec0 = rec_ && !host_paused ? tape_mark() : 0;
 
+    // Opt-in diagnostic only: distinguish first-dispatch driver commit from
+    // model allocations. No synchronization or math changes.
+#ifdef _WIN32
+    static const bool commit_trace = std::getenv("KVMEM_WIN_COMMIT_TRACE") != nullptr;
+    static thread_local unsigned commit_trace_count = 0;
+    auto log_commit = [&](const char* stage) {
+        if (!commit_trace || commit_trace_count >= 64) return;
+        MEMORYSTATUSEX m{}; m.dwLength = sizeof(m);
+        if (GlobalMemoryStatusEx(&m))
+            std::fprintf(stderr, "WIN_COMMIT stage=%s op=%u kernel=%s avail=%llu commit_avail=%llu\n",
+                stage, unsigned(h), ip.row && ip.row->info ? ip.row->info->name : "?",
+                (unsigned long long)m.ullAvailPhys, (unsigned long long)m.ullAvailPageFile);
+    };
+    log_commit("before");
+#endif
     /* In a staged pass a collective holds the card's link; the stager's copy lists yield meanwhile
      * (see rad_link_hold). Taken after every wait this op's operands put on the stream, so nothing
      * between hold and release can wait on a weight stuck behind a yielding list. */
@@ -1141,6 +1181,12 @@ int Ctx::issue_body(rad_op h, const RadOperand* opd, int n_opd, int64_t n) {
     const bool peer = p.collective && dom == RAD_DOMAIN_DEVICE;
     if (peer) rad_dev_peer_launch(1);
     int s;
+#if defined(RAD_USE_HIP_RUNTIME)
+    if(dom!=RAD_DOMAIN_HOST) {
+        const int diag=hip_op_clock_issue(true,unsigned(h),plans_[h].info->op.c_str(),ip.row->info->name,&ip.args,cur_stream());
+        if(diag<0)return abort_step(h,b,dom,ip,n,diag);
+    }
+#endif
     if (profiling_ && dom == RAD_DOMAIN_HOST) {
 
         /* A host-site op is timed on the host wall clock; a device event pair around it would
@@ -1180,8 +1226,8 @@ int Ctx::issue_body(rad_op h, const RadOperand* opd, int n_opd, int64_t n) {
         io.own += us(ta - t_iss0).count();
         io.lau += us(tb - ta).count();
         ++io.n;
-        if (++g_iss_n % 200000 == 0) {
-            const double w = 200000.0;
+        if (++g_iss_n % g_dbg_window == 0) {
+            const double w = double(g_dbg_window);
             std::fprintf(stderr, "D issue: %ld issues -- this window: own %.3f us, launch %.3f us "
                                  "an issue (%.3f total)\n",
                          g_iss_n, (g_iss_own - g_iss_own_p) / w, (g_iss_lau - g_iss_lau_p) / w,
@@ -1225,6 +1271,28 @@ int Ctx::issue_body(rad_op h, const RadOperand* opd, int n_opd, int64_t n) {
         const int hr = rad_link_hold(cur_stream(), la != &ip.args && s == RAD_LINK_ENDED ? 2 : 0);
         if (hr < 0 && s >= 0) s = hr;
     }
+#if defined(RAD_USE_HIP_RUNTIME)
+    if(dom!=RAD_DOMAIN_HOST) {
+        const int diag=hip_op_clock_issue(false,unsigned(h),plans_[h].info->op.c_str(),ip.row->info->name,&ip.args,cur_stream());
+        if(diag<0)return abort_step(h,b,dom,ip,n,diag);
+    }
+#endif
+#ifdef _WIN32
+    log_commit("after");
+#if defined(RAD_USE_HIP_RUNTIME)
+    if(s>=0&&dom!=RAD_DOMAIN_HOST&&ip.row&&ip.row->info){
+        const int diag=hip_gemm_wall_probe(unsigned(h),ip.row->info->name,ip.launch,&ip.args,cur_stream());
+        if(diag<0)return abort_step(h,b,dom,ip,n,diag);
+    }
+#endif
+    if (commit_trace) ++commit_trace_count;
+#if defined(RAD_USE_HIP_RUNTIME)
+    if(s>=0 && dom==RAD_DOMAIN_DEVICE && plans_[h].info->op=="attn_paged") {
+        const int diag=hip_attention_copy_probe(unsigned(h),ip.launch,&ip.args,cur_stream());
+        if(diag<0)s=diag;
+    }
+#endif
+#endif
     if (host_paused) tape_pause(false);
 
     if (s < 0) return abort_step(h, b, dom, ip, n, s);
@@ -1325,6 +1393,7 @@ bool Ctx::host_join_drains(const RadOperand* opd, int n_opd) const {
 }
 
 int Ctx::host_join_wait(bool drain) {
+    CpuSpan cpu_span("host_join_wait");
     ++n_host_syncs_;
     if (drain) return rad_stream_sync(cur_stream());
     for (int l = 0; l < 2; ++l) {
@@ -1406,6 +1475,75 @@ void* Ctx::buf_ptr(rad_buf b) {
     return buf_tmpl_[b].data;
 }
 
+int Ctx::kv_observe(int layer, rad_kvgroup group, int64_t head_dim,
+                    rad_op anchor, RadOperand q, RadOperand k, bool attention) {
+    if (!kv_observing() || (attention && !attention_observer_)) return RAD_OK;
+    if (rec_) {
+        const auto index = rec_->observers.size();
+        rec_->observers.push_back({layer, group, head_dim, anchor, q, k, attention});
+        TapeStep st;
+        st.kind = kTapeObserver;
+        st.a = (int32_t)index;
+        // Resolve live buffers and enqueue capture with recording paused. Neither the
+        // callback's scratch nor its changing host destination may enter the device tape.
+        return tape_host(st, [&] { return kv_observe_live(layer, group, head_dim, anchor, q, k, attention); });
+    }
+    return kv_observe_live(layer, group, head_dim, anchor, q, k, attention);
+}
+
+int Ctx::kv_observe_live(int layer, rad_kvgroup group, int64_t head_dim,
+                        rad_op anchor, RadOperand q, RadOperand k, bool attention) {
+    if (!kv_observing() || (attention && !attention_observer_)) return RAD_OK;
+    if (!in_step_ || !batch_ || head_dim <= 0 || group == 0 || group >= kv_.size() ||
+        layer < 0 || size_t(layer) >= kv_[group].layer_slot.size() || kv_[group].layer_slot[layer] < 0 ||
+        anchor == 0 || anchor >= plans_.size())
+        return step_fail("invalid KV observation group/layer or step boundary");
+    if (step_status_ < 0) return step_status_;
+    RadTensor views[2];
+    const RadOperand operands[2] = {q, k};
+    for (int i = 0; i < 2; ++i) {
+        const auto& o = operands[i];
+        if (o.kind != RAD_OPK_BUF || !o.handle || o.handle >= buf_tmpl_.size() ||
+            o.offset < 0 || o.rows < 0 || o.cols < 0)
+            return step_fail("KV observation needs a declared live buffer view");
+        auto& t = views[i];
+        t = buf_tmpl_[o.handle];
+        if (t.rank < 2 || t.rank > RAD_MAX_RANK ||
+            (t.dtype != RAD_F32 && t.dtype != RAD_F16 && t.dtype != RAD_BF16))
+            return step_fail("KV observation only accepts floating-point Q/K activations");
+        if (o.rows > 0) t.shape[0] = o.rows;
+        narrow_cols(o, &t);
+        const auto& info = program_->buffers[o.handle];
+        if (t.shape[0] != batch_->n_tok || o.offset >= buf_numel_[o.handle] ||
+            !operand_fits(t, o.offset, buf_numel_[o.handle]) ||
+            (info.first_def >= 0 && (int32_t(anchor) < info.first_def || int32_t(anchor) > info.last_use)))
+            return step_fail("KV observation exceeds the declared buffer shape/lifetime");
+        int64_t delta = 0;
+        if (!byte_delta(buf_bits_[o.handle], o.offset, &delta))
+            return step_fail("KV observation byte offset is not representable");
+        t.data = static_cast<char*>(t.data) + delta;
+    }
+    if (attention) {
+        const auto& pool = kv_[group];
+        const auto slot = pool.layer_slot[layer];
+        if (!pool.base || pool.rank != 4 || slot < 0 ||
+            (pool.bytes && (slot + 1) * pool.layer_stride > pool.bytes))
+            return step_fail("invalid native attention cache binding");
+        views[1] = {};
+        views[1].data = static_cast<char*>(pool.base) + slot * pool.layer_stride;
+        views[1].dtype = pool.dtype; views[1].rank = pool.rank;
+        for (unsigned i = 0; i < pool.rank; ++i) views[1].shape[i] = pool.shape[i];
+        rad_tensor_pack(&views[1]);
+    }
+    try {
+        const auto callback = attention ? attention_observer_ : kv_observer_;
+        const int rc = callback(kv_observer_data_, layer, group, head_dim,
+                                    views[0], views[1], *batch_, cur_stream());
+        if (rc < 0) return step_fail("KV statistics observer rejected the pass");
+    } catch (...) { return step_fail("KV statistics observer threw; step invalidated"); }
+    return RAD_OK;
+}
+
 }  /* namespace rad */
 
 /* ================================================================== the C surface */
@@ -1459,6 +1597,19 @@ int rad_lane_join(RadCtx* c, int from, int to) {
 int rad_route_report(RadCtx* c, int layer, const RadRouting* r) {
     if (!c) return RAD_E_INVAL;
     return static_cast<rad::Ctx*>(c)->route_report(layer, r);
+}
+
+int rad_kv_observing(RadCtx* c) {
+    return c && static_cast<rad::Ctx*>(c)->kv_observing();
+}
+int rad_kv_observe(RadCtx* c, int layer, rad_kvgroup group, int64_t head_dim,
+                   rad_op anchor, RadOperand q, RadOperand k) {
+    return c ? static_cast<rad::Ctx*>(c)->kv_observe(layer, group, head_dim, anchor, q, k) : RAD_E_INVAL;
+}
+
+int rad_kv_attention_observe(RadCtx* c, int layer, rad_kvgroup group, int64_t head_dim,
+                             rad_op anchor, RadOperand q) {
+    return c ? static_cast<rad::Ctx*>(c)->kv_observe(layer, group, head_dim, anchor, q, q, true) : RAD_E_INVAL;
 }
 
 int32_t* rad_route_counts(RadCtx* c, int layer, int64_t n_expert) {

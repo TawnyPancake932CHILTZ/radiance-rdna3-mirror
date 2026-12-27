@@ -274,6 +274,7 @@ struct OpInfo {
     std::vector<int32_t>  weight_opd;
     const RadOpSchema*    schema = nullptr;
     int32_t               index = 0;    /* position in the declared order */
+    bool                  host_forced = false; /* explicit whole-encoder CPU execution */
     bool                  issued = false;   /* did the run phase ever issue it */
     /* Runtime LoRA (core/lora/). `anchor`: the op a core-appended op is issued inside of; its
      * buffers are that op's, so their liveness is judged at the anchor's position rather than this
@@ -708,6 +709,15 @@ struct Request {
     int32_t              lora_slot = -1;
     uint64_t             lora_uid = 0;
     std::vector<int32_t> prompt;
+    // Optional frontend-proven last-user token span, end exclusive. Unknown
+    // for raw completions or templates without an exact content/token mapping.
+    int32_t query_begin = -1, query_end = -1;
+    // Optional frontend-proven end of rendered history, before generation-only
+    // template tokens. An integration may checkpoint this exact prefill boundary.
+    int32_t history_end = -1;
+    int32_t history_reuse_end = -1;
+    int32_t history_fallback_end = -1;
+    std::vector<std::pair<int32_t,int32_t>> message_spans; // frontend-proven token boundaries
     std::vector<int32_t> output;
     SamplingParams       sp;
     int32_t              max_tokens = 0;
@@ -790,6 +800,7 @@ struct Request {
     /* The client's conversation id (OpenRouter's `session_id`), "" when absent. A label for the
      * prefix cache's session on /sessions and the dashboard; it does not affect serving. */
     std::string          session_label;
+    std::string          cache_owner; // full identity, independent of the UI label
 
     std::string          finish_reason;
     void*                sink = nullptr;      /* the server's per-request stream sink */
@@ -1062,6 +1073,7 @@ struct Config {
      * shrinks the buffers the generator sizes for it, the activation arena with them. */
     int64_t image_gen_max_pixels = 0;
     int64_t image_gen_max_refs = 0;
+    bool vision_cpu = false; /* --vision-residency resident|cpu */
     /* The audio encoder's pass in frames, resolved at bring-up from the plugin's probe when the
      * container carries an audio encoder; --mm-max-patches 0 (text only) turns it off too. */
     int64_t mm_audio_frames = -1;

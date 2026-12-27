@@ -70,7 +70,7 @@ enum { QK_KV_NONE = 0, QK_KV_BF16 = 2, QK_KV_STREAMED_BF16 = 6, QK_KV_I8 = 7,
     __hip_bfloat16* __restrict__ QO, __hip_bfloat16* __restrict__ KO,                           \
     __hip_bfloat16* __restrict__ GO, const void* __restrict__ WQ,                               \
     const void* __restrict__ WK, const void* __restrict__ CS, const void* __restrict__ POS,     \
-    long cs_rows, int nq, int nkv, int rot, float eps, float wadd, int qg_pitch,                \
+    int64_t cs_rows, int nq, int nkv, int rot, float eps, float wadd, int qg_pitch,                \
     int k_pitch, int cs_f32, int pos_i64, int w_f32, QkKvStore kvs
 template <int HD, int KV = QK_KV_NONE>
 __device__ __forceinline__ void r4d_qk_norm_rope_gate_body(R4D_QK_NORM_ROPE_GATE_PARAMS) {
@@ -78,7 +78,7 @@ __device__ __forceinline__ void r4d_qk_norm_rope_gate_body(R4D_QK_NORM_ROPE_GATE
   __shared__ float lds[THR / 32];
   const int tok = blockIdx.x, h = blockIdx.y;
   const int t = threadIdx.x;
-  const long p = pos_i64 ? ((const long*)POS)[tok] : (long)((const int*)POS)[tok];
+  const int64_t p = pos_i64 ? ((const int64_t*)POS)[tok] : (int64_t)((const int*)POS)[tok];
   const int half = rot >> 1;
   const bool isk = h >= nq;
   const int lh = isk ? h - nq : h;
@@ -272,11 +272,11 @@ void r4d_qk_norm_rope_gate_kernel(R4D_QK_NORM_ROPE_GATE_PARAMS) {
 // `head_dim` for `head`), the position divided by `rscale` in f32, `sincosf`, and the products
 // consumed in f32 by the caller. Changing any of it changes the model's output.
 #define R4D_QK_ROPE_TABLE_PARAMS                                                                \
-    const void* __restrict__ POS, void* __restrict__ CS, long rows, int rot, int den,           \
+    const void* __restrict__ POS, void* __restrict__ CS, int64_t rows, int rot, int den,           \
     float theta, float rscale, int cs_f32, int pos_i64, RadYarn yarn
 __device__ __forceinline__ void r4d_qk_rope_table_body(R4D_QK_ROPE_TABLE_PARAMS) {
   const int m = blockIdx.x;
-  const long pp = pos_i64 ? ((const long*)POS)[m] : (long)((const int*)POS)[m];
+  const int64_t pp = pos_i64 ? ((const int64_t*)POS)[m] : (int64_t)((const int*)POS)[m];
   // A padded row addresses no table row, and a position at or past the table's height writes
   // nothing (it would land in whatever the arena placed after the plane). libref and libavx skip
   // the same rows.
@@ -374,7 +374,7 @@ static int qk_body(const RadArgs* args, RadStream stream, const QkKvStore& kvs) 
 #define R4D_QKG_E(H, CH_) emit_rc = R4D_EMIT(stream, (r4d_qk_norm_rope_gate_kernel<H, KVF, CH_>), \
     dim3((int)M, nh), dim3(256), 0, (const __hip_bfloat16*)r4d_p(qg), \
     (const __hip_bfloat16*)r4d_p(k), (__hip_bfloat16*)r4d_wp(qo), (__hip_bfloat16*)r4d_wp(ko), \
-    (__hip_bfloat16*)r4d_wp(go), r4d_p(wq), r4d_p(wk), r4d_p(cs), r4d_p(po), (long)cs_rows, \
+    (__hip_bfloat16*)r4d_wp(go), r4d_p(wq), r4d_p(wk), r4d_p(cs), r4d_p(po), (int64_t)cs_rows, \
     (int)nq, (int)nkv, (int)rot, eps, wadd, (int)qg_pitch, (int)k_pitch, cs_f32, pos_i64, w_f32, \
     kvs)
 #define R4D_QKG_L(H) \
@@ -506,7 +506,7 @@ extern "C" int r4d_rad_rope_table(const RadArgs* args, RadStream stream) {
   if (!rad_yarn_valid(yarn) || (yarn.factor != 0.0f && rscale != 1.0f)) return R4D_NO(RAD_E_INVAL);
 #define R4D_RT(CH_)                                                                              \
   R4D_EMIT(stream, r4d_qk_rope_table_kernel<CH_>, dim3((int)M), dim3(64), 0,                     \
-           r4d_p(po), r4d_wp(cs), (long)(r4d_numel(cs) / rot), (int)rot, (int)den, theta,        \
+           r4d_p(po), r4d_wp(cs), (int64_t)(r4d_numel(cs) / rot), (int)rot, (int)den, theta,        \
            rscale, cs->dtype == RAD_F32 ? 1 : 0, po->dtype == RAD_I64 ? 1 : 0, yarn)
   const int rc = r4d_geti_or(args, "chain", 0) != 0 && M <= 64 ? R4D_RT(r4dchain)
                                                                : R4D_RT(R4dUnchained);

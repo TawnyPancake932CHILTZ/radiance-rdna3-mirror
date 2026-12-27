@@ -732,6 +732,12 @@ int BatchBuilder::build_groups(const StepPlan& plan, const IKVManager& kv, Set& 
             if (L.paged) {
                 /* The manager's block table, by sequence id; Request::blocks is not the source
                  * of truth (see IKVManager). */
+                first = kv.execution_offset(e.seq, (int32_t)gi);
+                if (first < 0 || first > e.ctx_len || L.block_size <= 0 || first % L.block_size) {
+                    RAD_ERR("invalid execution offset for sequence %llu group %zu",
+                            (unsigned long long)e.seq, gi);
+                    return RAD_E_STATE;
+                }
                 if (has_win) {
                     /* The ring size sets the group header's geometry, so every sequence in the
                      * group must report the same one. */
@@ -818,7 +824,7 @@ int BatchBuilder::build_groups(const StepPlan& plan, const IKVManager& kv, Set& 
             t += e.n_tokens;
 
             /* Tokens the sequence holds in this table, not min(length, window). `seqused` counts
-             * from index 0 of the block table, which a window group rebases at `first_block_pos`
+             * from index 0 of the block table, which a window group rebases at `execution_offset`
              * (as slot() does above). min(length, window) would claim up to block_size - 1
              * unwritten slots at the end of the table, read as the newest context; a non-causal
              * window group would attend to them. Do not clamp to `window` either: the held span
@@ -1444,7 +1450,8 @@ const RadBatch* BatchBuilder::build_encoder(const std::vector<EncoderPart>& part
             at += np;
         }
     }
-    for (size_t r = 0; r < ranks_.size(); ++r) {
+    const bool cpu_pass = cfg_.vision_cpu && (enc.modalities & RAD_MM_IMAGE);
+    for (size_t r = 0; !cpu_pass && r < ranks_.size(); ++r) {
         RadStream st = ranks_[r].stream;
         if (rad_memcpy_async(enc_pix_dev_[r], enc_pix_host_,
                              n_patch * enc_dim * (int64_t)sizeof(uint16_t), st) < 0 ||
@@ -1469,10 +1476,10 @@ const RadBatch* BatchBuilder::build_encoder(const std::vector<EncoderPart>& part
         B.kv = o.kv[r].data();
         B.enc = (int32_t)enc.modalities;
         B.enc_n_patch = n_patch;
-        B.enc_pixels = enc_pix_dev_[r];
-        B.enc_coord = static_cast<const int32_t*>(enc_coord_dev_[r]);
+        B.enc_pixels = cpu_pass ? enc_pix_host_ : enc_pix_dev_[r];
+        B.enc_coord = cpu_pass ? enc_coord_host_ : static_cast<const int32_t*>(enc_coord_dev_[r]);
         B.enc_n_seg = n_seg;
-        B.enc_cu = static_cast<const int32_t*>(enc_cu_dev_[r]);
+        B.enc_cu = cpu_pass ? enc_cu_host_ : static_cast<const int32_t*>(enc_cu_dev_[r]);
         B.enc_max_seg = (int32_t)max_seg;
         B.enc_seg_h = enc_seg_h_host_.data();
         B.enc_seg_w = enc_seg_w_host_.data();

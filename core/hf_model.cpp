@@ -19,8 +19,10 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 #include <vector>
 
 namespace rad {
@@ -42,6 +44,10 @@ bool repo_part(const std::string& p) {
 /* <exe>/../libexec/radiance/hfget.sh, which is where the install puts it and where the build
  * copies it. */
 std::string hfget_path() {
+#ifdef _WIN32
+    // Native inference accepts local models. Do not silently invoke WSL/sh.
+    return {};
+#else
     char buf[4096];
     const ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
     if (n <= 0) return std::string();
@@ -49,12 +55,17 @@ std::string hfget_path() {
     const fs::path p = fs::path(buf).parent_path() / ".." / "libexec" / "radiance" / "hfget.sh";
     std::error_code ec;
     return fs::is_regular_file(p, ec) ? p.lexically_normal().string() : std::string();
+#endif
 }
 
 /* The script's exit status, or -1 when it could not be run. `rev` empty leaves the script's own
  * default: the repo's moving default branch. */
 int run_hfget(const std::string& script, const std::string& repo, const std::string& dest,
               const std::string& rev) {
+#ifdef _WIN32
+    RAD_ERR("native Windows automatic HF download is unavailable; use a local model path");
+    return -1;
+#else
     const pid_t pid = fork();
     if (pid < 0) {
         RAD_ERR("hfget: fork: %s", std::strerror(errno));
@@ -71,6 +82,7 @@ int run_hfget(const std::string& script, const std::string& repo, const std::str
     while (waitpid(pid, &status, 0) < 0)
         if (errno != EINTR) return -1;
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+#endif
 }
 
 }  /* namespace */

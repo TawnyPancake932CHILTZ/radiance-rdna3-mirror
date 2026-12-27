@@ -6,6 +6,7 @@
 #include "r4d.h"
 #include "r4d_args.h"
 #include "r4d_common.h"
+#include "r4d_cast_widen_body.h"
 
 #include <algorithm>
 #include <cmath>
@@ -378,16 +379,6 @@ __global__ __launch_bounds__(kThreads) void point_fourier_kernel(
         }
         y[(size_t)r * y_ld + c] = v;
     }
-}
-
-// ---------------------------------------------------------------------------- cast bf16 -> f32
-__global__ __launch_bounds__(kThreads) void widen_kernel(
-    const uint16_t* __restrict__ x, float* __restrict__ y, uint32_t n, uint32_t x_ld,
-    uint32_t y_ld, uint32_t M) {
-    const uint32_t i = blockIdx.x * kThreads + threadIdx.x;
-    if (i >= n) return;
-    for (uint32_t m = blockIdx.y; m < M; m += gridDim.y)
-        y[(size_t)m * y_ld + i] = bf2f(x[(size_t)m * x_ld + i]);
 }
 
 // ---------------------------------------------------------------------------- cast bf16 -> f16
@@ -784,8 +775,8 @@ __global__ __launch_bounds__(kLrThreads) void attn_local_rel_kernel(
 // ============================================================== launchers
 
 // act: 0 silu, 1 gelu (erf), 2 gelu_tanh, 3 sigmoid, 4 quick_gelu (sigmoid(bf16(1.702*a))), 5 relu.
-extern "C" int r4d_act_mul_bf16(long a, long b, long y, int M, int n, int act, int a_ld, int b_ld,
-                                int y_ld, long stream) {
+extern "C" int r4d_act_mul_bf16(int64_t a, int64_t b, int64_t y, int M, int n, int act, int a_ld, int b_ld,
+                                int y_ld, int64_t stream) {
     if (!a || !b || !y) return -1;
     if (M <= 0 || n <= 0 || act < 0 || act > 5) return -2;
     const dim3 grid((uint32_t)((n + kThreads - 1) / kThreads), grid_rows(M));
@@ -803,8 +794,8 @@ extern "C" int r4d_act_mul_bf16(long a, long b, long y, int M, int n, int act, i
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_seg_mean_bf16(long x, long cu, long y, int S, int n, int x_ld, int y_ld,
-                                 long stream) {
+extern "C" int r4d_seg_mean_bf16(int64_t x, int64_t cu, int64_t y, int S, int n, int x_ld, int y_ld,
+                                 int64_t stream) {
     if (!x || !cu || !y) return -1;
     if (S <= 0 || n <= 0) return -2;
     hipLaunchKernelGGL(seg_mean_kernel, dim3((uint32_t)((n + 31) / 32), (uint32_t)S),
@@ -836,8 +827,8 @@ __global__ __launch_bounds__(kThreads) void seg_softmax_pool_kernel(
     y[(size_t)s * y_ld + i] = f32_to_bf16(b1 > b0 ? acc : 0.0f);
 }
 
-extern "C" int r4d_seg_softmax_pool_bf16(long sc, long v, long cu, long y, int S, int n, int v_ld,
-                                         int y_ld, long stream) {
+extern "C" int r4d_seg_softmax_pool_bf16(int64_t sc, int64_t v, int64_t cu, int64_t y, int S, int n, int v_ld,
+                                         int y_ld, int64_t stream) {
     if (!sc || !v || !cu || !y) return -1;
     if (S <= 0 || n <= 0) return -2;
     hipLaunchKernelGGL(seg_softmax_pool_kernel,
@@ -851,10 +842,10 @@ extern "C" int r4d_seg_softmax_pool_bf16(long sc, long v, long cu, long y, int S
 // mode: 0 neox, 1 gptj, 2 blocks, 3 gptj_blocks, 4 imrope, 5 axial (`blk` and the position plane
 // stride `pplane` used only by the last four). A null gain is a unit gain; `rot` 0 is the norm
 // alone, and then `pos` may be null. `pos_f32` reads f32 positions as the values they hold.
-extern "C" int r4d_qk_norm_rope_bf16(long qkv, long pos, long qw, long kw, int M, int head_dim,
+extern "C" int r4d_qk_norm_rope_bf16(int64_t qkv, int64_t pos, int64_t qw, int64_t kw, int M, int head_dim,
                                      int n_head, int n_head_kv, int rot, int mode, int v_norm,
                                      float theta, float eps, float rscale, float wadd, int ld,
-                                     const QkBlocks* blk, int pplane, long stream, int w_f32,
+                                     const QkBlocks* blk, int pplane, int64_t stream, int w_f32,
                                      int pos_f32) {
     if (!qkv || (rot > 0 && !pos)) return -1;
     if (M <= 0 || head_dim <= 0 || n_head <= 0 || n_head_kv <= 0 || rot < 0 || rot > head_dim ||
@@ -926,8 +917,8 @@ extern "C" int r4d_qk_norm_rope_bf16(long qkv, long pos, long qw, long kw, int M
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_pool_rows_bf16(long x, long y, int rows, int n, int k, float mult, int x_ld,
-                                  int y_ld, long stream) {
+extern "C" int r4d_pool_rows_bf16(int64_t x, int64_t y, int rows, int n, int k, float mult, int x_ld,
+                                  int y_ld, int64_t stream) {
     if (!x || !y) return -1;
     if (rows <= 0 || n <= 0 || k <= 0) return -2;
     hipLaunchKernelGGL(pool_rows_kernel, dim3((uint32_t)((n + kThreads - 1) / kThreads),
@@ -938,8 +929,8 @@ extern "C" int r4d_pool_rows_bf16(long x, long y, int rows, int n, int k, float 
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_pool_cols_bf16(long x, long y, int rows, int n, int k, float mult, int x_ld,
-                                  int y_ld, long stream) {
+extern "C" int r4d_pool_cols_bf16(int64_t x, int64_t y, int rows, int n, int k, float mult, int x_ld,
+                                  int y_ld, int64_t stream) {
     if (!x || !y) return -1;
     if (rows <= 0 || n <= 0 || k <= 0 || n % k) return -2;
     hipLaunchKernelGGL(pool_cols_kernel,
@@ -950,8 +941,8 @@ extern "C" int r4d_pool_cols_bf16(long x, long y, int rows, int n, int k, float 
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_point_fourier_f32(long x, long y, int rows, int n, int freqs, int pi,
-                                     int x_ld, int y_ld, long stream) {
+extern "C" int r4d_point_fourier_f32(int64_t x, int64_t y, int rows, int n, int freqs, int pi,
+                                     int x_ld, int y_ld, int64_t stream) {
     if (!x || !y) return -1;
     if (rows <= 0 || n <= 0 || freqs <= 0 || freqs > 30) return -2;
     const uint32_t w = (uint32_t)(n * (2 * freqs + 1));
@@ -963,17 +954,8 @@ extern "C" int r4d_point_fourier_f32(long x, long y, int rows, int n, int freqs,
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_widen_bf16_f32(long x, long y, int M, int n, int x_ld, int y_ld, long stream) {
-    if (!x || !y) return -1;
-    if (M <= 0 || n <= 0) return -2;
-    hipLaunchKernelGGL(widen_kernel, dim3((uint32_t)((n + kThreads - 1) / kThreads), grid_rows(M)),
-                       dim3(kThreads), 0, (hipStream_t)stream, (const uint16_t*)x, (float*)y,
-                       (uint32_t)n, (uint32_t)x_ld, (uint32_t)y_ld, (uint32_t)M);
-    return hipGetLastError() == hipSuccess ? 0 : -4;
-}
-
-extern "C" int r4d_narrow_bf16_f16(long x, long y, int M, int n, int x_ld, int y_ld,
-                                   long stream) {
+extern "C" int r4d_narrow_bf16_f16(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld,
+                                   int64_t stream) {
     if (!x || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     hipLaunchKernelGGL(narrow_f16_kernel,
@@ -983,8 +965,8 @@ extern "C" int r4d_narrow_bf16_f16(long x, long y, int M, int n, int x_ld, int y
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_narrow_f32_bf16(long x, long y, int M, int n, int x_ld, int y_ld,
-                                   long stream) {
+extern "C" int r4d_narrow_f32_bf16(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld,
+                                   int64_t stream) {
     if (!x || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     hipLaunchKernelGGL(narrow_bf16_kernel,
@@ -994,7 +976,7 @@ extern "C" int r4d_narrow_f32_bf16(long x, long y, int M, int n, int x_ld, int y
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_relu_bf16(long x, long y, int M, int n, int x_ld, int y_ld, long stream) {
+extern "C" int r4d_relu_bf16(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream) {
     if (!x || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     hipLaunchKernelGGL(relu_kernel, dim3((uint32_t)((n + kThreads - 1) / kThreads), grid_rows(M)),
@@ -1003,7 +985,7 @@ extern "C" int r4d_relu_bf16(long x, long y, int M, int n, int x_ld, int y_ld, l
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_gelu_bf16(long x, long y, int M, int n, int x_ld, int y_ld, long stream) {
+extern "C" int r4d_gelu_bf16(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream) {
     if (!x || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     hipLaunchKernelGGL(gelu_kernel, dim3((uint32_t)((n + kThreads - 1) / kThreads), grid_rows(M)),
@@ -1012,7 +994,7 @@ extern "C" int r4d_gelu_bf16(long x, long y, int M, int n, int x_ld, int y_ld, l
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_silu_bf16(long x, long y, int M, int n, int x_ld, int y_ld, long stream) {
+extern "C" int r4d_silu_bf16(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream) {
     if (!x || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     hipLaunchKernelGGL(silu_kernel, dim3((uint32_t)((n + kThreads - 1) / kThreads), grid_rows(M)),
@@ -1021,8 +1003,8 @@ extern "C" int r4d_silu_bf16(long x, long y, int M, int n, int x_ld, int y_ld, l
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_clamp_bf16(long x, long lo, long hi, int b_f32, long y, int M, int n, int x_ld,
-                              int y_ld, long stream) {
+extern "C" int r4d_clamp_bf16(int64_t x, int64_t lo, int64_t hi, int b_f32, int64_t y, int M, int n, int x_ld,
+                              int y_ld, int64_t stream) {
     if (!x || !lo || !hi || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     hipLaunchKernelGGL(clamp_kernel, dim3((uint32_t)((n + kThreads - 1) / kThreads), grid_rows(M)),
@@ -1033,8 +1015,8 @@ extern "C" int r4d_clamp_bf16(long x, long lo, long hi, int b_f32, long y, int M
 }
 
 /* One workgroup per output row (`rows_out`); rows no segment covers return at once. */
-extern "C" int r4d_conv2d_bf16(long x, long w, long cu, long valid, long bias, long y,
-                               int rows_out, const ConvGeom* g, int x_ld, int y_ld, long stream) {
+extern "C" int r4d_conv2d_bf16(int64_t x, int64_t w, int64_t cu, int64_t valid, int64_t bias, int64_t y,
+                               int rows_out, const ConvGeom* g, int x_ld, int y_ld, int64_t stream) {
     if (!x || !w || !cu || !y || !g) return -1;
     if (rows_out <= 0 || g->Wo <= 0 || g->S <= 0) return -2;
     const bool lds = g->W * g->cin <= kConvXs && g->kw * g->cin * g->cout <= kConvWs &&
@@ -1053,8 +1035,8 @@ extern "C" int r4d_conv2d_bf16(long x, long w, long cu, long valid, long bias, l
 }
 
 /* One workgroup per output time row (`rows_out`, the operand's rows over Wo). */
-extern "C" int r4d_conv2d_unfold_bf16(long x, long cu, long valid, long y, int rows_out,
-                                      const ConvGeom* g, int x_ld, int y_ld, long stream) {
+extern "C" int r4d_conv2d_unfold_bf16(int64_t x, int64_t cu, int64_t valid, int64_t y, int rows_out,
+                                      const ConvGeom* g, int x_ld, int y_ld, int64_t stream) {
     if (!x || !cu || !y || !g) return -1;
     if (rows_out <= 0 || g->Wo <= 0 || g->S <= 0) return -2;
     hipLaunchKernelGGL(conv2d_unfold_kernel, dim3((uint32_t)rows_out), dim3(kThreads), 0,
@@ -1063,8 +1045,8 @@ extern "C" int r4d_conv2d_unfold_bf16(long x, long cu, long valid, long y, int r
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_conv1d_dw_bf16(long x, long w, long cu, long y, int rows, int C, int K,
-                                  int cdiv, int S, int x_ld, int y_ld, long stream, long b = 0,
+extern "C" int r4d_conv1d_dw_bf16(int64_t x, int64_t w, int64_t cu, int64_t y, int rows, int C, int K,
+                                  int cdiv, int S, int x_ld, int y_ld, int64_t stream, int64_t b = 0,
                                   int b_f32 = 0) {
     if (!x || !w || !cu || !y) return -1;
     if (rows <= 0 || C <= 0 || K <= 0 || cdiv <= 0 || S <= 0) return -2;
@@ -1076,8 +1058,8 @@ extern "C" int r4d_conv1d_dw_bf16(long x, long w, long cu, long y, int rows, int
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_rel_sinusoid_bf16(long y, int rows, int n, double max_timescale, int y_ld,
-                                     long stream) {
+extern "C" int r4d_rel_sinusoid_bf16(int64_t y, int rows, int n, double max_timescale, int y_ld,
+                                     int64_t stream) {
     if (!y) return -1;
     if (rows <= 0 || n <= 0 || (n & 1)) return -2;
     const int h = n / 2;
@@ -1087,8 +1069,8 @@ extern "C" int r4d_rel_sinusoid_bf16(long y, int rows, int n, double max_timesca
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_seg_sinusoid_bf16(long cu, int S, long y, int rows, int n, int period, int cdiv,
-                                     double max_timescale, int y_ld, long stream) {
+extern "C" int r4d_seg_sinusoid_bf16(int64_t cu, int S, int64_t y, int rows, int n, int period, int cdiv,
+                                     double max_timescale, int y_ld, int64_t stream) {
     if (!cu || !y) return -1;
     if (rows <= 0 || n <= 0 || (n & 1) || period <= 0 || cdiv <= 0 || S <= 0) return -2;
     const int h = n / 2;
@@ -1099,8 +1081,8 @@ extern "C" int r4d_seg_sinusoid_bf16(long cu, int S, long y, int rows, int n, in
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_attn_local_rel_bf16(long q, long k, long v, long rk, long pds, long cu, long o,
-                                       int rows, const LocalRelGeom* g, long stream) {
+extern "C" int r4d_attn_local_rel_bf16(int64_t q, int64_t k, int64_t v, int64_t rk, int64_t pds, int64_t cu, int64_t o,
+                                       int rows, const LocalRelGeom* g, int64_t stream) {
     if (!q || !k || !v || !rk || !pds || !cu || !o || !g) return -1;
     if (rows <= 0 || g->D <= 0 || g->H <= 0 || g->L < 0 || g->L + 1 > kLrMaxKeys) return -2;
     hipLaunchKernelGGL(attn_local_rel_kernel, dim3((uint32_t)rows, (uint32_t)g->H),
@@ -1151,7 +1133,7 @@ extern "C" int r4d_rad_act_mul(const RadArgs* a, RadStream s) {
     if (y_ld < 0 || a_ld < 0 || b_ld < 0) return R4D_NO(RAD_E_STRIDE);
     if (M <= 0 || Ma < M || Mb < M) return R4D_NO(RAD_E_SHAPE);
     return enc_status(r4d_act_mul_bf16(r4d_addr(A), r4d_addr(B), r4d_addr(Y), (int)M, (int)n, ai,
-                                       (int)a_ld, (int)b_ld, (int)y_ld, (long)(uintptr_t)s));
+                                       (int)a_ld, (int)b_ld, (int)y_ld, (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ seg_mean */
@@ -1172,7 +1154,7 @@ extern "C" int r4d_rad_seg_mean(const RadArgs* a, RadStream s) {
     if (x_ld < 0 || y_ld < 0) return R4D_NO(RAD_E_STRIDE);
     if (My < S) return R4D_NO(RAD_E_SHAPE);
     return enc_status(r4d_seg_mean_bf16(r4d_addr(X), r4d_addr(cu), r4d_addr(Y), (int)S, (int)n,
-                                        (int)x_ld, (int)y_ld, (long)(uintptr_t)s));
+                                        (int)x_ld, (int)y_ld, (int64_t)(uintptr_t)s));
 }
 
 extern "C" int r4d_rad_seg_softmax_pool(const RadArgs* a, RadStream s) {
@@ -1196,7 +1178,7 @@ extern "C" int r4d_rad_seg_softmax_pool(const RadArgs* a, RadStream s) {
     if (My < S || r4d_numel(Sc) < Mv) return R4D_NO(RAD_E_SHAPE);
     return enc_status(r4d_seg_softmax_pool_bf16(r4d_addr(Sc), r4d_addr(V), r4d_addr(cu),
                                                 r4d_addr(Y), (int)S, (int)n, (int)v_ld,
-                                                (int)y_ld, (long)(uintptr_t)s));
+                                                (int)y_ld, (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ qk_norm_rope */
@@ -1206,7 +1188,7 @@ static int parse_ints(const char* v, int* out, int max) {
     int n = 0;
     while (v && *v && n < max) {
         char* end = nullptr;
-        const long x = std::strtol(v, &end, 10);
+        const int64_t x = std::strtol(v, &end, 10);
         if (end == v) break;
         out[n++] = (int)x;
         v = end;
@@ -1309,7 +1291,7 @@ extern "C" int r4d_rad_qk_norm_rope(const RadArgs* a, RadStream s) {
                                         (float)r4d_getf(a, "eps", 1e-6),
                                         (float)r4d_getf(a, "scale", 1.0),
                                         (float)r4d_getf(a, "wadd", 0.0), (int)ld, &blk,
-                                        (int)pplane, (long)(uintptr_t)s,
+                                        (int)pplane, (int64_t)(uintptr_t)s,
                                         w0 && w0->dtype == RAD_F32 ? 1 : 0, pos_f32);
     if (e == -2) return R4D_NO(RAD_E_SHAPE);
     return enc_status(e);
@@ -1331,7 +1313,7 @@ extern "C" int r4d_rad_pool_rows(const RadArgs* a, RadStream s) {
     if (Mx <= 0 || Mx % k || My < Mx / k) return R4D_NO(RAD_E_SHAPE);
     return enc_status(r4d_pool_rows_bf16(r4d_addr(X), r4d_addr(Y), (int)(Mx / k), (int)n, (int)k,
                                          (float)r4d_getf(a, "mult", 1.0), (int)x_ld, (int)y_ld,
-                                         (long)(uintptr_t)s));
+                                         (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ pool_cols */
@@ -1350,7 +1332,7 @@ extern "C" int r4d_rad_pool_cols(const RadArgs* a, RadStream s) {
     if (M <= 0 || My < M) return R4D_NO(RAD_E_SHAPE);
     return enc_status(r4d_pool_cols_bf16(r4d_addr(X), r4d_addr(Y), (int)M, (int)n, (int)k,
                                          (float)r4d_getf(a, "mult", 1.0), (int)x_ld, (int)y_ld,
-                                         (long)(uintptr_t)s));
+                                         (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ point_fourier */
@@ -1368,25 +1350,7 @@ extern "C" int r4d_rad_point_fourier(const RadArgs* a, RadStream s) {
     if (M <= 0 || My < M) return R4D_NO(RAD_E_SHAPE);
     return enc_status(r4d_point_fourier_f32(r4d_addr(X), r4d_addr(Y), (int)M, (int)n, (int)F,
                                            (int)r4d_geti_or(a, "pi", 0), (int)x_ld, (int)y_ld,
-                                           (long)(uintptr_t)s));
-}
-
-/* ------------------------------------------------------------------ cast bf16 -> f32 */
-extern "C" int r4d_rad_cast_widen(const RadArgs* a, RadStream s) {
-    const RadTensor* x = r4d_opt(a, 0);
-    const RadTensor* y = r4d_opt(a, 1);
-    if (!x || !y) return R4D_NO(RAD_E_INVAL);
-    R4D_NEED(dt_bf16(x));
-    if (y->dtype != RAD_F32) return R4D_NO(RAD_E_DTYPE);
-    const long long n = r4d_geti_or(a, "n", r4d_dim(y, (int)y->rank - 1));
-    if (n <= 0) return R4D_NO(RAD_E_SHAPE);
-    long long M = 0, Mx = 0;
-    const long long y_ld = r4d_rows_pitch(y, n, &M);
-    const long long x_ld = r4d_rows_pitch(x, n, &Mx);
-    if (y_ld < 0 || x_ld < 0) return R4D_NO(RAD_E_STRIDE);
-    if (M <= 0 || Mx < M) return R4D_NO(RAD_E_SHAPE);
-    return enc_status(r4d_widen_bf16_f32(r4d_addr(x), r4d_addr(y), (int)M, (int)n, (int)x_ld,
-                                         (int)y_ld, (long)(uintptr_t)s));
+                                           (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ cast bf16 -> f16 */
@@ -1404,7 +1368,7 @@ extern "C" int r4d_rad_cast_f16(const RadArgs* a, RadStream s) {
     if (y_ld < 0 || x_ld < 0) return R4D_NO(RAD_E_STRIDE);
     if (M <= 0 || Mx < M) return R4D_NO(RAD_E_SHAPE);
     return enc_status(r4d_narrow_bf16_f16(r4d_addr(x), r4d_addr(y), (int)M, (int)n, (int)x_ld,
-                                          (int)y_ld, (long)(uintptr_t)s));
+                                          (int)y_ld, (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ cast f32 -> bf16 */
@@ -1422,7 +1386,7 @@ extern "C" int r4d_rad_cast_bf16(const RadArgs* a, RadStream s) {
     if (y_ld < 0 || x_ld < 0) return R4D_NO(RAD_E_STRIDE);
     if (M <= 0 || Mx < M) return R4D_NO(RAD_E_SHAPE);
     return enc_status(r4d_narrow_f32_bf16(r4d_addr(x), r4d_addr(y), (int)M, (int)n, (int)x_ld,
-                                          (int)y_ld, (long)(uintptr_t)s));
+                                          (int)y_ld, (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ the audio tower */
@@ -1441,7 +1405,7 @@ extern "C" int r4d_rad_relu(const RadArgs* a, RadStream s) {
     if (y_ld < 0 || x_ld < 0) return R4D_NO(RAD_E_STRIDE);
     if (M <= 0 || Mx < M) return R4D_NO(RAD_E_SHAPE);
     return enc_status(r4d_relu_bf16(r4d_addr(X), r4d_addr(Y), (int)M, (int)n, (int)x_ld, (int)y_ld,
-                                    (long)(uintptr_t)s));
+                                    (int64_t)(uintptr_t)s));
 }
 
 /* Both rows: silu_bf16 (bf16 in and out) and silu_f32 (f32 in, f32 or bf16 out). */
@@ -1474,7 +1438,7 @@ extern "C" int r4d_rad_silu(const RadArgs* a, RadStream s) {
         return enc_status(hipGetLastError() == hipSuccess ? 0 : -4);
     }
     return enc_status(r4d_silu_bf16(r4d_addr(X), r4d_addr(Y), (int)M, (int)n, (int)x_ld, (int)y_ld,
-                                    (long)(uintptr_t)s));
+                                    (int64_t)(uintptr_t)s));
 }
 
 extern "C" int r4d_rad_gelu(const RadArgs* a, RadStream s) {
@@ -1491,7 +1455,7 @@ extern "C" int r4d_rad_gelu(const RadArgs* a, RadStream s) {
     if (y_ld < 0 || x_ld < 0) return R4D_NO(RAD_E_STRIDE);
     if (M <= 0 || Mx < M) return R4D_NO(RAD_E_SHAPE);
     return enc_status(r4d_gelu_bf16(r4d_addr(X), r4d_addr(Y), (int)M, (int)n, (int)x_ld, (int)y_ld,
-                                    (long)(uintptr_t)s));
+                                    (int64_t)(uintptr_t)s));
 }
 
 extern "C" int r4d_rad_clamp(const RadArgs* a, RadStream s) {
@@ -1514,7 +1478,7 @@ extern "C" int r4d_rad_clamp(const RadArgs* a, RadStream s) {
     if (M <= 0 || Mx < M) return R4D_NO(RAD_E_SHAPE);
     return enc_status(r4d_clamp_bf16(r4d_addr(X), r4d_addr(L), r4d_addr(H), L->dtype == RAD_F32,
                                      r4d_addr(Y), (int)M, (int)n, (int)x_ld, (int)y_ld,
-                                     (long)(uintptr_t)s));
+                                     (int64_t)(uintptr_t)s));
 }
 
 extern "C" int r4d_rad_conv2d(const RadArgs* a, RadStream s) {
@@ -1562,7 +1526,7 @@ extern "C" int r4d_rad_conv2d(const RadArgs* a, RadStream s) {
     if (Mx <= 0 || My <= 0) return R4D_NO(RAD_E_SHAPE);
     return enc_status(r4d_conv2d_bf16(r4d_addr(X), r4d_addr(Wt), r4d_addr(cu), V ? r4d_addr(V) : 0,
                                       B ? r4d_addr(B) : 0, r4d_addr(Y), (int)My, &g, (int)x_ld,
-                                      (int)y_ld, (long)(uintptr_t)s));
+                                      (int)y_ld, (int64_t)(uintptr_t)s));
 }
 
 extern "C" int r4d_rad_conv2d_unfold(const RadArgs* a, RadStream s) {
@@ -1599,7 +1563,7 @@ extern "C" int r4d_rad_conv2d_unfold(const RadArgs* a, RadStream s) {
     if (Mx <= 0 || My <= 0 || My % g.Wo) return R4D_NO(RAD_E_SHAPE);
     return enc_status(r4d_conv2d_unfold_bf16(r4d_addr(X), r4d_addr(cu), V ? r4d_addr(V) : 0,
                                              r4d_addr(Y), (int)(My / g.Wo), &g, (int)x_ld,
-                                             (int)y_ld, (long)(uintptr_t)s));
+                                             (int)y_ld, (int64_t)(uintptr_t)s));
 }
 
 extern "C" int r4d_rad_conv1d_dw(const RadArgs* a, RadStream s) {
@@ -1627,7 +1591,7 @@ extern "C" int r4d_rad_conv1d_dw(const RadArgs* a, RadStream s) {
     return enc_status(r4d_conv1d_dw_bf16(r4d_addr(X), r4d_addr(Wt), r4d_addr(cu), r4d_addr(Y),
                                          (int)My, (int)C, (int)K, (int)cdiv,
                                          (int)(r4d_numel(cu) - 1), (int)x_ld, (int)y_ld,
-                                         (long)(uintptr_t)s, B ? r4d_addr(B) : 0,
+                                         (int64_t)(uintptr_t)s, B ? r4d_addr(B) : 0,
                                          B && B->dtype == RAD_F32 ? 1 : 0));
 }
 
@@ -1644,7 +1608,7 @@ extern "C" int r4d_rad_rel_sinusoid(const RadArgs* a, RadStream s) {
     /* Round through float, as libref reads the parameter, so both agree. */
     const double mt = (double)(float)r4d_getf(a, "max_timescale", 10000.0);
     return enc_status(r4d_rel_sinusoid_bf16(r4d_addr(Y), (int)M, (int)n, mt, (int)y_ld,
-                                            (long)(uintptr_t)s));
+                                            (int64_t)(uintptr_t)s));
 }
 
 extern "C" int r4d_rad_seg_sinusoid(const RadArgs* a, RadStream s) {
@@ -1663,7 +1627,7 @@ extern "C" int r4d_rad_seg_sinusoid(const RadArgs* a, RadStream s) {
     const double mt = (double)(float)r4d_getf(a, "max_timescale", 10000.0);
     return enc_status(r4d_seg_sinusoid_bf16(r4d_addr(cu), (int)(r4d_numel(cu) - 1), r4d_addr(Y),
                                             (int)M, (int)n, (int)period, (int)cdiv, mt, (int)y_ld,
-                                            (long)(uintptr_t)s));
+                                            (int64_t)(uintptr_t)s));
 }
 
 extern "C" int r4d_rad_attn_local_rel(const RadArgs* a, RadStream s) {
@@ -1708,5 +1672,5 @@ extern "C" int r4d_rad_attn_local_rel(const RadArgs* a, RadStream s) {
     g.r_ld = (uint32_t)r_ld; g.o_ld = (uint32_t)o_ld;
     return enc_status(r4d_attn_local_rel_bf16(r4d_addr(q), r4d_addr(k), r4d_addr(v), r4d_addr(rk),
                                               r4d_addr(pds), r4d_addr(cu), r4d_addr(o), (int)Mo, &g,
-                                              (long)(uintptr_t)s));
+                                              (int64_t)(uintptr_t)s));
 }

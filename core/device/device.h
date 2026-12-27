@@ -813,6 +813,7 @@ int64_t rad_dev_vmem_committed(void);
  * but no card runs the host backend instead of failing at the first hipMalloc. Configure decides
  * which kernels are compiled; this decides whether there is a card to run them. */
 const DeviceBackend* hip_backend_if_present(void);
+const DeviceBackend* hip_runtime_backend_if_present(void);
 /* The HIP backend with streams, events, copies and fills replaced by AQL packets the engine writes
  * itself (aql.cpp). Aborts with the reason on a machine it cannot run on. */
 const DeviceBackend* aql_backend_if_present(void);

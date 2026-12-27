@@ -69,6 +69,7 @@ public:
     int64_t     avail() const { return bytes_ - used_; }
     void*       base()  const { return base_; }
     int         kind()  const { return kind_; }
+    int materialize_deferred(); // Windows allocation-order diagnostic; no capacity change.
 
     /* Carve `bytes` at `align`. Returns the pointer, or null with a recorded shortfall if it does
      * not fit.
@@ -126,6 +127,7 @@ private:
     void*         base_  = nullptr;
     int           kind_  = RAD_MEM_DEVICE;
     bool          elastic_ = false;
+    bool          deferred_ = false;
     VMem          vm_;
     MemAllocator* alloc_ = nullptr;
     std::vector<Shortfall> shortfalls_;

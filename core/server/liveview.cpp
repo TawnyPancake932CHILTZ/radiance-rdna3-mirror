@@ -3,10 +3,18 @@
 #include "rad_internal.h"
 
 #include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#ifdef _WIN32
+#include <windows.h>
+#include <io.h>
+#define isatty _isatty
+#define fileno _fileno
+#else
 #include <sys/ioctl.h>
 #include <unistd.h>
+#endif
 
 namespace rad {
 namespace server {
@@ -176,11 +184,29 @@ std::string share(double f) {
 
 LiveView::LiveView(Source src, int interval_ms, FILE* out)
     : src_(std::move(src)), interval_ms_(interval_ms), out_(out ? out : stdout) {
+#ifdef _WIN32
+    const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(out_)));
+    DWORD mode = 0;
+    tty_ = GetConsoleMode(h, &mode) != 0;
+    // Enable escape sequences only on this console output, never on redirected files.
+    if (tty_) tty_ = SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
+    if (tty_) {
+        CONSOLE_SCREEN_BUFFER_INFO info{};
+        if (GetConsoleScreenBufferInfo(h, &info)) cols_ = info.srWindow.Right-info.srWindow.Left+1;
+    }
+#else
     tty_ = isatty(fileno(out_)) != 0;
     if (tty_) {
+#ifdef _WIN32
+        CONSOLE_SCREEN_BUFFER_INFO cs{};
+        if (GetConsoleScreenBufferInfo((HANDLE)_get_osfhandle(_fileno(out_)), &cs))
+            cols_ = std::max(20, (int)cs.srWindow.Right - cs.srWindow.Left + 1);
+#else
         struct winsize ws;
         if (ioctl(fileno(out_), TIOCGWINSZ, &ws) == 0 && ws.ws_col > 20) cols_ = ws.ws_col;
+#endif
     }
+#endif
 }
 
 LiveView::~LiveView() { stop(); }

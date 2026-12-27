@@ -7033,6 +7033,102 @@ TEST(a_prompt_the_kv_pool_can_never_hold_is_refused_when_submitted) {
     CHECK_EQ((int)fits.finish_reason(), (int)server::Finish::Length);
 }
 
+/* A bounded controller retires old pages after each committed chunk. Admission must use the
+ * logical context rather than require the whole prompt in the physical pool. Original positions
+ * still advance, while each compact execution view stays within the same 320-token pool. */
+TEST(a_bounded_controller_can_prefill_beyond_the_physical_pool) {
+    struct BoundedKV : FakeKV {
+        std::unordered_map<uint64_t, int64_t> offsets;
+        int64_t offset(uint64_t id) const {
+            const auto it = offsets.find(id);
+            return it == offsets.end() ? 0 : it->second;
+        }
+        int ensure_from(uint64_t id, int64_t n, int64_t) override {
+            return FakeKV::ensure(id, n - offset(id));
+        }
+        bool can_ever_fit_for(uint64_t id, int64_t n) const override {
+            return FakeKV::can_ever_fit(n - offset(id));
+        }
+        int64_t execution_offset(uint64_t id, int32_t g) const override {
+            return geom.g[(size_t)g].paged ? offset(id) : 0;
+        }
+        bool canonical(uint64_t id) const override { return offset(id) == 0; }
+        void retire_prefix(uint64_t id, int64_t frontier) {
+            CHECK_OK(FakeKV::rollback(id, 64));
+            offsets[id] = frontier - 64;
+        }
+    } kv;
+    Fixture f;
+    f.build(/*blocks=*/20, /*states=*/64, /*max_tok=*/256, /*max_ctx=*/1024,
+            /*windowed=*/false, /*linear=*/false);
+    f.cfg.prefix_cache = false;
+    kv.setup(f.prog.kv_groups, f.cfg.max_ctx, 20, 64);
+    f.pc.kv = &kv;
+    std::vector<BatchBuilder::RankIO> ranks{{0, nullptr, &f.prog}};
+    CHECK_OK(f.sch.init(f.prog, f.cfg, &kv, &f.pc, ranks));
+    f.sch.set_bounded_residency(true);
+    f.sch.set_serial_prefill(true);
+    server::Sink sink;
+    CHECK(!kv.can_ever_fit(700));
+    const uint64_t id = f.submit_to(&sink, 700, 1);
+    REQUIRE(id != 0);
+    int64_t frontier = 0;
+    int chunks = 0;
+    while (!sink.done() && chunks < 8) {
+        const RadBatch* batch = f.sch.step();
+        REQUIRE(batch != nullptr);
+        REQUIRE_EQ(f.sch.plan().e.size(), (size_t)1);
+        const auto& e = f.sch.plan().e[0];
+        CHECK_EQ(e.ctx_len, frontier);
+        CHECK_EQ(batch->positions_h[0], frontier);
+        CHECK(e.ctx_len + e.n_tokens - kv.offset(id) <= 320);
+        frontier += e.n_tokens;
+        ++chunks;
+        f.commit_plain();
+        if (!sink.done()) kv.retire_prefix(id, frontier);
+    }
+    CHECK_EQ(frontier, (int64_t)700);
+    CHECK_EQ(chunks, 3);
+    CHECK(sink.done());
+    CHECK_EQ((int)sink.finish_reason(), (int)server::Finish::Length);
+    CHECK_EQ(sink.n_produced(), (int64_t)1);
+}
+
+/* The bounded contract changes only whole-prompt physical admission. It cannot extend the
+ * logical context, and a controller that fails to make room still fails at the actual step. */
+TEST(bounded_admission_preserves_logical_and_step_capacity_checks) {
+    {
+        Fixture f;
+        f.build(/*blocks=*/10, /*states=*/64, /*max_tok=*/256, /*max_ctx=*/1024,
+                /*windowed=*/false, /*linear=*/false);
+        CHECK_OK(f.start());
+        f.sch.set_bounded_residency(true);
+        auto request = f.request(200, 1);
+        request->embed = true; // One indivisible pass cannot retire pages between chunks.
+        CHECK_EQ(f.sch.add(std::move(request)), (int)RAD_E_FULL);
+    }
+    for (int prompt : {600, 1024, 1025}) {
+        Fixture f;
+        f.build(/*blocks=*/20, /*states=*/64, /*max_tok=*/256, /*max_ctx=*/1024,
+                /*windowed=*/false, /*linear=*/false);
+        f.cfg.prefix_cache = false;
+        CHECK_OK(f.start());
+        f.sch.set_bounded_residency(true);
+        server::Sink sink;
+        const uint64_t id = f.submit_to(&sink, prompt, 1);
+        REQUIRE(id != 0);
+        if (prompt < 1024) {
+            REQUIRE(f.sch.step() != nullptr);
+            f.commit_plain();
+        }
+        CHECK(f.sch.step() == nullptr);
+        CHECK(sink.done());
+        CHECK_EQ((int)sink.finish_reason(), (int)server::Finish::Error);
+        CHECK_EQ(sink.status(), (int)RAD_E_FULL);
+        CHECK_EQ((int)f.sch.find(id)->state, (int)ReqState::Failed);
+    }
+}
+
 /* A client that hung up is closed Cancelled at the next commit, and its blocks go back then. */
 TEST(a_client_hang_up_closes_the_request_cancelled_at_the_next_commit) {
     server::Sink sink;
@@ -7970,4 +8066,56 @@ TEST(sim_burst_of_long_prompts) {
                 (double)pf_tok / std::max(t_pf, 1e-9),
                 (double)N * (double)L / tt.back(), pct(0.5), pct(0.95), tt.back(),
                 dec_s > 0 ? (double)dec_tok / dec_s : 0.0, t);
+}
+
+
+// A Query replay invalidates the block drafter's window after its passes have
+// already been issued. Their proposals must be discarded and drafting must
+// wait until newly evaluated context covers the whole window again.
+TEST(a_block_drafter_refills_its_window_after_an_observer_rewind) {
+    struct EpochKV : FakeKV {
+        uint64_t epoch = 0;
+        int64_t floor = 0;
+        uint64_t window_epoch(uint64_t) const override { return epoch; }
+        int64_t window_floor(uint64_t) const override { return floor; }
+    } kv;
+    Fixture f;
+    f.build(4096, 64, 512, 8192);
+    f.cfg.prefix_cache = false;
+    f.cfg.n_spec = 7;
+    f.prog.drafter.kind = RAD_DRAFT_BLOCK;
+    f.prog.drafter.window = 64;
+    KVGroupInfo window;
+    window.name = "draft";
+    window.decl.kind = RAD_KV_WINDOW;
+    window.decl.window = 64;
+    window.block_size = 16;
+    f.prog.kv_groups.push_back(window);
+    kv.setup(f.prog.kv_groups, f.cfg.max_ctx, 4096, 64);
+    f.pc.kv = &kv;
+    std::vector<BatchBuilder::RankIO> ranks{{0, nullptr, &f.prog}};
+    CHECK_OK(f.sch.init(f.prog, f.cfg, &kv, &f.pc, ranks));
+    const uint64_t id = f.submit(96, 1024);
+    REQUIRE(f.sch.step() != nullptr);
+    f.commit_plain(11);
+    Scheduler::BlockRow rows[4];
+    CHECK_EQ(f.sch.block_begin(8, 7, 64, 99, rows, 4), 1);
+    kv.floor = f.sch.find(id)->n_computed;
+    ++kv.epoch;
+    f.sch.block_end();
+    const int32_t proposal[7] = {1, 2, 3, 4, 5, 6, 7};
+    CHECK_EQ(f.sch.set_draft(id, proposal, 7), RAD_E_STATE);
+    int offered = 0;
+    for (int step = 0; step < 64; ++step) {
+        REQUIRE(f.sch.step() != nullptr);
+        CHECK_EQ(f.sch.plan().e[0].n_spec, 0);
+        // Unique output tokens keep ordinary prompt-lookup fallback inactive.
+        f.commit_plain(20000 + step);
+        offered = f.sch.block_begin(8, 7, 64, 99, rows, 4);
+        f.sch.block_end();
+        if (f.sch.find(id)->n_computed < kv.floor + 63) CHECK_EQ(offered, 0);
+        if (offered) break;
+    }
+    CHECK_EQ(offered, 1);
+    CHECK_OK(f.sch.set_draft(id, proposal, 7));
 }

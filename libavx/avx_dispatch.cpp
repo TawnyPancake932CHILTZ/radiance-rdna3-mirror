@@ -77,11 +77,28 @@ extern "C" const char* avx_isa_name(int level) {
 
 extern "C" const AvxKernelTable* avx_table_for(int level) {
     switch (level) {
+#if RAD_AVX_LEVEL_MASK & 8
         case AVX_LEVEL_AVX512: return &avx_table_v3;
+#endif
+#if RAD_AVX_LEVEL_MASK & 4
         case AVX_LEVEL_AVX2:   return &avx_table_v2;
+#endif
+#if RAD_AVX_LEVEL_MASK & 2
         case AVX_LEVEL_AVX:    return &avx_table_v1;
-        default:               return &avx_table_sc;
+#endif
+#if RAD_AVX_LEVEL_MASK & 1
+        case AVX_LEVEL_SCALAR: return &avx_table_sc;
+        default: return level < 0 || level >= AVX_N_LEVELS ? &avx_table_sc : nullptr;
+#else
+        default: return nullptr;
+#endif
     }
+}
+
+static int compiled_level_at_most(int level) {
+    for (int candidate = level; candidate >= AVX_LEVEL_SCALAR; --candidate)
+        if (avx_table_for(candidate)) return candidate;
+    return -1;
 }
 
 static std::atomic<const AvxKernelTable*> g_tab{nullptr};
@@ -89,7 +106,8 @@ static std::atomic<const AvxKernelTable*> g_tab{nullptr};
 extern "C" const AvxKernelTable* avx_table_live(void) {
     const AvxKernelTable* t = g_tab.load(std::memory_order_acquire);
     if (t) return t;
-    const int level = avx_isa_detect();
+    const int level = compiled_level_at_most(avx_isa_detect());
+    if (level < 0) return nullptr;
     g_level.store(level, std::memory_order_relaxed);
     t = avx_table_for(level);
     g_tab.store(t, std::memory_order_release);
@@ -107,6 +125,8 @@ extern "C" int avx_isa_force(int level) {
      * that it ran a lower level than it asked for. */
     if (level < 0) level = 0;
     if (level > cap) level = cap;
+    level = compiled_level_at_most(level);
+    if (level < 0) return RAD_E_UNSUPPORTED;
     g_level.store(level, std::memory_order_relaxed);
     g_tab.store(avx_table_for(level), std::memory_order_release);
     return level;
@@ -139,7 +159,8 @@ extern "C" int avx_par_force(int threads) {
  * a row patched in open() would be briefly null. The extra indirect branch is not measurable. */
 #define AVX_THUNK(nm)                                                                             \
     extern "C" int avx_thunk_##nm(const RadArgs* a, RadStream s) {                                \
-        return avx_table_live()->nm(a, s);                                                        \
+        const AvxKernelTable* table = avx_table_live();                                           \
+        return table ? table->nm(a, s) : RAD_E_UNSUPPORTED;                                        \
     }
 AVX_OP_LIST(AVX_THUNK)
 #undef AVX_THUNK
@@ -157,14 +178,14 @@ namespace {
 struct Arena {
     void*  p = nullptr;
     size_t bytes = 0;
-    ~Arena() { std::free(p); }
+    ~Arena() { ::operator delete(p, std::align_val_t(64)); }
     void* get(size_t want) {
         if (want <= bytes) return p;
         /* Grow geometrically so increasing sizes do not realloc every call. A request past half
          * the address space is taken as asked, so the doubling cannot wrap to zero and spin. */
         size_t nb = bytes ? bytes : 4096;
         while (nb < want) nb = nb > SIZE_MAX / 2 ? want : nb * 2;
-        void* q = nb <= SIZE_MAX - 63 ? std::aligned_alloc(64, (nb + 63) & ~(size_t)63) : nullptr;
+        void* q = nb <= SIZE_MAX - 63 ? ::operator new(nb, std::align_val_t(64), std::nothrow) : nullptr;
         /* Allocation failure aborts. Callers do not check the result (most run inside an OpenMP
          * body that cannot return a status), so returning the old smaller buffer would overflow
          * the heap and returning null would fault with no diagnostic. */
@@ -172,7 +193,7 @@ struct Arena {
             std::fprintf(stderr, "libavx: could not allocate %zu bytes of kernel scratch\n", want);
             std::abort();
         }
-        std::free(p);
+        ::operator delete(p, std::align_val_t(64));
         p = q; bytes = nb;
         return p;
     }
@@ -194,8 +215,7 @@ void*  scratch_raw  (size_t b) { return g_raw.get(b); }
  * leave the fp8 tables zero. The typedef checks below make a signature drift a compile error. */
 extern "C" int rad_plugin_open(void) {
     fp8_tables_init();
-    (void)avx_table_live();
-    return RAD_OK;
+    return avx_table_live() ? RAD_OK : RAD_E_UNSUPPORTED;
 }
 
 extern "C" void rad_plugin_close(void) {}
@@ -216,10 +236,22 @@ extern "C" double avx_peak_fma_v2(int64_t);
 extern "C" double avx_peak_fma_v3(int64_t);
 
 extern "C" double avx_peak_fma(int level, int64_t iters) {
+    if (level > avx_isa_detect()) return 0.0;
     switch (level) {
+#if RAD_AVX_LEVEL_MASK & 8
         case AVX_LEVEL_AVX512: return avx_peak_fma_v3(iters);
+#endif
+#if RAD_AVX_LEVEL_MASK & 4
         case AVX_LEVEL_AVX2:   return avx_peak_fma_v2(iters);
+#endif
+#if RAD_AVX_LEVEL_MASK & 2
         case AVX_LEVEL_AVX:    return avx_peak_fma_v1(iters);
-        default:               return avx_peak_fma_sc(iters);
+#endif
+#if RAD_AVX_LEVEL_MASK & 1
+        case AVX_LEVEL_SCALAR: return avx_peak_fma_sc(iters);
+        default: return level < 0 ? avx_peak_fma_sc(iters) : 0.0;
+#else
+        default: return 0.0;
+#endif
     }
 }

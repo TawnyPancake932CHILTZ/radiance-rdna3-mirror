@@ -272,9 +272,9 @@ __global__ __launch_bounds__(R4D_W4A8_BOUNDS(NPW)) void r4dchain_gemm_w4a8_nt_m6
 }
 #undef R4D_W4A8_PARAMS
 
-static void r4d_gemm_w4a8_impl(long a, long ascale, long wq, long ws, long asum, long c,
+static void r4d_gemm_w4a8_impl(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t asum, int64_t c,
                                int M, int K, int N, int WV, int SK, int MB, int NPW, int NT,
-                               bool asym, long stream, bool chain = false) {
+                               bool asym, int64_t stream, bool chain = false) {
   if (M < 1 || M > R4D_GEMM_W4A8_MAX_M)
     throw std::runtime_error("r4d gemm_w4a8_nt_m64: M out of range");
   if (N % 16) throw std::runtime_error("r4d gemm_w4a8_nt_m64: N must be a multiple of 16");
@@ -324,17 +324,17 @@ static void r4d_gemm_w4a8_impl(long a, long ascale, long wq, long ws, long asum,
 #undef LAUNCH
 }
 
-void r4d_gemm_w4a8_nt_m64(long a, long ascale, long wq, long ws, long c, int M, int K, int N,
-                          int WV, int SK, int MB, int NPW, int NT, long stream) {
+void r4d_gemm_w4a8_nt_m64(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c, int M, int K, int N,
+                          int WV, int SK, int MB, int NPW, int NT, int64_t stream) {
   r4d_gemm_w4a8_impl(a, ascale, wq, ws, 0, c, M, K, N, WV, SK, MB, NPW, NT, false, stream);
 }
 
 // Asymmetric grid: the nibble is read unsigned and the zero point is corrected with the per-row
 // per-group activation sums from r4d_quant_act_i8_asum. `asum` is [K/group][Mpad] float,
 // Mpad = ceil(M/16)*16 (see the kernel). Allocate it zeroed.
-void r4d_gemm_w4a8_asym_nt_m64(long a, long ascale, long wq, long ws, long asum, long c,
+void r4d_gemm_w4a8_asym_nt_m64(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t asum, int64_t c,
                                int M, int K, int N, int WV, int SK, int MB, int NPW, int NT,
-                               long stream) {
+                               int64_t stream) {
   if (!asum) throw std::runtime_error("r4d gemm_w4a8_asym_nt_m64: asum is required");
   r4d_gemm_w4a8_impl(a, ascale, wq, ws, asum, c, M, K, N, WV, SK, MB, NPW, NT, true, stream);
 }
@@ -405,14 +405,14 @@ extern "C" int r4d_rad_gemm_w4a8_m64(const RadArgs* a, RadStream s) {
             r4d_gemm_w4a8_impl(r4d_addr(g.a), r4d_addr(g.ascale), r4d_addr(g.b),
                                r4d_addr(g.bscale), r4d_addr(g.asum), r4d_addr(g.y),
                                (int)g.M, (int)g.K, (int)g.N, c.wv, c.sk, c.mb, c.npw,
-                               c.nt, true, (long)(uintptr_t)s, chain));
+                               c.nt, true, (int64_t)(uintptr_t)s, chain));
         return RAD_OK;
     }
     R4D_TRY("gemm_w4a8_nt_m64",
         r4d_gemm_w4a8_impl(r4d_addr(g.a), r4d_addr(g.ascale), r4d_addr(g.b),
                            r4d_addr(g.bscale), 0, r4d_addr(g.y),
                            (int)g.M, (int)g.K, (int)g.N, c.wv, c.sk, c.mb, c.npw, c.nt,
-                           false, (long)(uintptr_t)s, chain));
+                           false, (int64_t)(uintptr_t)s, chain));
     return RAD_OK;
 }
 

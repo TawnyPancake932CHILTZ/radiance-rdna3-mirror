@@ -17,6 +17,15 @@
 #include "chain_kernel.h"
 #include "device.h"
 
+__global__ void rad_diag_steady_stamp(unsigned long long* ticks, int index) {
+    if (threadIdx.x == 0) ticks[index] = (unsigned long long)wall_clock64();
+}
+extern "C" int rad_diag_clock_stamp(void* ticks, int index, void* stream) {
+    rad_diag_steady_stamp<<<1, 32, 0, (hipStream_t)stream>>>((unsigned long long*)ticks, index);
+    return hipGetLastError() == hipSuccess ? RAD_OK : RAD_E_DEVICE;
+}
+
+
 namespace {
 
 constexpr int kThreads = 256;

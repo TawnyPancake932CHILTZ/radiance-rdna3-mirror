@@ -25,6 +25,7 @@
  */
 #pragma once
 #include "mm/media.h"
+#include "mm/vision_stats.h"
 
 #include <cstdint>
 #include <functional>
@@ -255,6 +256,8 @@ struct AudioConfig {
  * the encoder has run, its rows. Shared between the owning request and the engine thread that
  * encodes it; the engine writes `embd` once and nothing reads it before then. */
 struct Item {
+    std::shared_ptr<VisionStats> stats = std::make_shared<VisionStats>();
+    int64_t queued_at_ns = 0;
     Kind    kind = Kind::Image;
     int32_t grid_t = 0, grid_h = 0, grid_w = 0;   /* in patches; grid_t temporal groups */
     int64_t n_patch = 0;

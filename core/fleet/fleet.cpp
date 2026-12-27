@@ -29,13 +29,15 @@
 #include <future>
 #include <map>
 #include <memory>
-#include <pthread.h>
+#include "platform/thread.h"
 #include <mutex>
 #include <optional>
 #include <thread>
 
+#ifndef _WIN32
 #include <sys/statvfs.h>
 #include <unistd.h>
+#endif
 
 namespace rad::fleet {
 
@@ -241,6 +243,10 @@ namespace {
  * whatever the budget says: pinned pages cannot be reclaimed, and a host out of them stops
  * responding. */
 int64_t host_available() {
+#ifdef _WIN32
+    MEMORYSTATUSEX m{}; m.dwLength=sizeof m;
+    return GlobalMemoryStatusEx(&m) ? (int64_t)m.ullAvailPhys : 0;
+#else
     long long kb = -1;
     if (FILE* f = std::fopen("/proc/meminfo", "r")) {
         char line[256];
@@ -249,6 +255,7 @@ int64_t host_available() {
         std::fclose(f);
     }
     return std::min(kb < 0 ? INT64_MAX : (int64_t)kb * 1024, cgroup_least_room());
+#endif
 }
 constexpr int64_t kHostFloor = (int64_t)8 << 30;
 /* Host room a fill from the drive leaves for the next load's pools and staging. */
@@ -258,7 +265,7 @@ constexpr int64_t kPromoteChunk = (int64_t)64 << 20;
 
 class Fleet final {
 public:
-    explicit Fleet(FleetConfig fc);
+    explicit Fleet(FleetConfig fc, ObserverFactory observer_factory);
     int run();
 
 private:
@@ -472,6 +479,7 @@ private:
     bool   use_broker() const { return models_.size() > 1; }
 
     FleetConfig       fc_;
+    ObserverFactory   observer_factory_;
     /* The dashboard's hour of history (server/history.h), sampled by history_loop(). */
     server::History   history_;
     const std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
@@ -500,8 +508,9 @@ private:
     std::vector<Reservation>            reserved_;   /* under mu_ */
 };
 
-Fleet::Fleet(FleetConfig fc)
-    : fc_(std::move(fc)), front_(transport_options(fc_), fc_.keepalive_ms) {
+Fleet::Fleet(FleetConfig fc, ObserverFactory observer_factory)
+    : fc_(std::move(fc)), observer_factory_(std::move(observer_factory)),
+      front_(transport_options(fc_), fc_.keepalive_ms) {
     bool any = false;
     int64_t head = 0;
     for (const ModelEntry& e : fc_.models) {
@@ -516,6 +525,10 @@ Fleet::Fleet(FleetConfig fc)
     if (fc_.host_mib > 0) {
         host_budget_ = fc_.host_mib * kMiB;
     } else {
+#ifdef _WIN32
+        MEMORYSTATUSEX ms{}; ms.dwLength=sizeof ms;
+        const int64_t host = GlobalMemoryStatusEx(&ms) ? (int64_t)ms.ullTotalPhys : 0;
+#else
         const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGE_SIZE);
         /* Three quarters of the host for everything the process pins (parked copies and the
          * engines' own pinned pools); the rest is the system's. Loads read the container with
@@ -523,6 +536,7 @@ Fleet::Fleet(FleetConfig fc)
          * MemAvailable free whatever the budget says. In a memory cgroup with less room than the
          * host has (a container's --memory), three quarters of that room. */
         const int64_t host = pages > 0 && page > 0 ? (int64_t)pages * page : 0;
+#endif
         host_budget_ = std::min(host, cgroup_least_room()) / 4 * 3;
     }
 }
@@ -1038,20 +1052,20 @@ int Fleet::passing_on(const Model& m, const std::map<int, int64_t>& need) {
     for (size_t i = 0; i < models_.size(); ++i) act[i] = front_.activity(models_[i]->entry.name);
     std::lock_guard<std::mutex> lk(mu_);
     /* A model with no cards yet is loading and may land on any. */
-    auto near = [&](const std::vector<int>& cards) {
+    auto shares_cards = [&](const std::vector<int>& cards) {
         return cards.empty() || touches(cards, need);
     };
     bool waiters = false;
     for (auto& o : models_) {
-        if (o.get() == &m || o->op.load() == kIdle || o->starting.load() || !near(o->cards)) continue;
+        if (o.get() == &m || o->op.load() == kIdle || o->starting.load() || !shares_cards(o->cards)) continue;
         if (o->waiting.load()) waiters = true;
         else return 2;
     }
     for (size_t i = 0; i < models_.size(); ++i)
-        if (models_[i].get() != &m && near(models_[i]->cards) && in_quantum(*models_[i], act[i], now))
+        if (models_[i].get() != &m && shares_cards(models_[i]->cards) && in_quantum(*models_[i], act[i], now))
             return 2;
     for (const Reservation& r : reserved_)
-        if (r.m != &m && r.claim > 0 && !r.m->starting.load() && near(r.cards)) return 2;
+        if (r.m != &m && r.claim > 0 && !r.m->starting.load() && shares_cards(r.cards)) return 2;
     return waiters ? 1 : 0;
 }
 
@@ -1274,9 +1288,9 @@ void Fleet::join_spill(Model& m) {
  * squeeze on host memory lets them go instead of the model. */
 void Fleet::start_spill(Model& m) {
     if (fc_.disk_tier.empty() || !m.engine) return;
-    struct statvfs st {};
-    if (statvfs(fc_.disk_tier.c_str(), &st) != 0) return;
-    if ((int64_t)st.f_bavail * (int64_t)st.f_frsize < ((int64_t)24 << 30)) return;
+    std::error_code ec;
+    const auto disk = std::filesystem::space(std::filesystem::u8path(fc_.disk_tier), ec);
+    if (ec || disk.available < (uint64_t(24) << 30)) return;
     join_spill(m);
     const int owner = m.engine->owner();
     const std::string dir = fc_.disk_tier, name = m.entry.name;
@@ -1932,7 +1946,7 @@ void Fleet::load_op(Model& m) {
     trim_spares(chosen);
     reopen_queues(chosen);
     RAD_INFO("model %s: loading on card(s) %s", name.c_str(), cards_str(chosen).c_str());
-    auto e = std::make_shared<Engine>(cfg);
+    auto e = std::make_shared<Engine>(cfg, observer_factory_ ? observer_factory_(cfg) : nullptr);
     if (use_broker()) {
         m.broker = std::make_unique<LoadBroker>();
         m.broker->f = this;
@@ -2460,7 +2474,7 @@ void Fleet::history_loop() {
     /* At the ordinary priority, although about a millisecond of work a second would not be missed
      * at the lowest: a sample holds the front's lock for an instant, and a thread the kernel may
      * leave waiting for a core while it holds that lock would hold up every request's admission. */
-    (void)pthread_setname_np(pthread_self(), "rad-history");
+    (void)platform::set_thread_name("rad-history");
     using clock = std::chrono::steady_clock;
     auto next_row = clock::now();
     std::set<std::string> open;   /* the models that had a row since they last opened */
@@ -2740,6 +2754,18 @@ void Fleet::stop_all() {
 }
 
 int Fleet::run() {
+    const auto process_gone = [](long long pid) {
+#ifdef _WIN32
+        if (pid <= 0 || pid > UINT32_MAX) return false;
+        HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
+        if (!h) return GetLastError() == ERROR_INVALID_PARAMETER;
+        const bool gone = WaitForSingleObject(h, 0) == WAIT_OBJECT_0;
+        CloseHandle(h);
+        return gone;
+#else
+        return kill((pid_t)pid, 0) != 0 && errno == ESRCH;
+#endif
+    };
     std::vector<int> usable;
     if (Engine::usable_cards(&usable) < 0) {
         RAD_ERR("no usable card");
@@ -2773,10 +2799,15 @@ int Fleet::run() {
             long long pid = 0;
             if ((std::sscanf(n.c_str(), "radiance-park-%lld-", &pid) == 1 ||
                  std::sscanf(n.c_str(), "radiance-vmem-%lld-", &pid) == 1) && pid > 0 &&
-                kill((pid_t)pid, 0) != 0 && errno == ESRCH)
+                process_gone(pid))
                 fs::remove(f.path(), ec);
         }
     }
+#ifdef _WIN32
+    // The Windows CRT resets a handled signal to the default disposition.
+    std::signal(SIGINT, on_stop);
+    std::signal(SIGTERM, on_stop);
+#else
     struct sigaction sa {};
     sa.sa_handler = on_stop;
     sigemptyset(&sa.sa_mask);
@@ -2787,6 +2818,7 @@ int Fleet::run() {
     sh.sa_handler = on_hup;
     sigemptyset(&sh.sa_mask);
     sigaction(SIGHUP, &sh, nullptr);
+#endif
 
     /* Several models share the log: each line carries the model it is about. */
     if (fc_.models.size() > 1) log_model_tags(true);
@@ -2859,8 +2891,8 @@ int Fleet::run() {
 
 }  // namespace
 
-int run(FleetConfig& fc) {
-    Fleet f(std::move(fc));
+int run(FleetConfig& fc, ObserverFactory observer_factory) {
+    Fleet f(std::move(fc), std::move(observer_factory));
     return f.run();
 }
 

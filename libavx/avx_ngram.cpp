@@ -44,6 +44,7 @@
 #include <condition_variable>
 #include <deque>
 #include <memory>
+#include <new>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -102,14 +103,14 @@ struct Gather {
     uint8_t* bounce_for(size_t bytes, size_t align) {
         if (align < 4096) align = 4096;
         if (bytes > bounce_bytes || align > bounce_align) {
-            std::free(bounce);
-            bounce = static_cast<uint8_t*>(std::aligned_alloc(align, (bytes + align - 1) & ~(align - 1)));
+            if (bounce) ::operator delete(bounce, std::align_val_t(bounce_align));
+            bounce = static_cast<uint8_t*>(::operator new(bytes, std::align_val_t(align), std::nothrow));
             bounce_bytes = bounce ? bytes : 0;
             bounce_align = bounce ? align : 0;
         }
         return bounce;
     }
-    ~Gather() { std::free(bounce); }
+    ~Gather() { if (bounce) ::operator delete(bounce, std::align_val_t(bounce_align)); }
 };
 
 inline Gather& gather_state() {

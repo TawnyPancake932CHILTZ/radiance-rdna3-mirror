@@ -414,7 +414,7 @@ int r3d_gdn_conv_update_launch(const void* x, long long xpitch, const void* wgt,
     const int units = 2 * Hg + H;
     int hpb = 8;
     while (hpb > 1 && (Hg % hpb || H % hpb)) hpb >>= 1;
-    while (hpb > 1 && (long)N * (units / hpb) < 256) hpb >>= 1;
+    while (hpb > 1 && (int64_t)N * (units / hpb) < 256) hpb >>= 1;
     dim3 grid(N, units / hpb), blk(hpb * 32);
 #define CU_LAUNCH(P) \
     R3D_KLAUNCH(R3D_KNAME((r3d_gdn_conv_update_kernel<P>)), grid, blk, stream, \

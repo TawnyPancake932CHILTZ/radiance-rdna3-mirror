@@ -9,13 +9,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dirent.h>
 #include <fcntl.h>
+#ifdef _WIN32
+#include "../platform/windows_fd.h"
+#else
+#include <dirent.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <unistd.h>
+#endif
 
 #if defined(__linux__)
 #include <sys/syscall.h>
@@ -34,9 +38,9 @@ std::string rad_unit_name(int32_t layer, int32_t expert) {
 RadFile::~RadFile() { close(); }
 
 void RadFile::close() {
-    if (base_) ::munmap(base_, (size_t)size_);
-    if (fd_ >= 0) ::close(fd_);
-    base_ = nullptr; size_ = 0; fd_ = -1;
+    view_.close();
+    file_.close();
+    base_ = nullptr; size_ = 0;
     hdr_ = nullptr; meta_ = nullptr; dir_ = nullptr; planes_ = nullptr; encs_ = nullptr;
     prof_ = nullptr;
     vocab_ = VocabSection{};
@@ -47,7 +51,7 @@ void RadFile::close() {
 }
 
 int RadFile::read_at(void* dst, int64_t bytes, int64_t off) const {
-    if (fd_ < 0) { RAD_ERR("read_at on a closed container"); return RAD_E_STATE; }
+    if (!file_.valid()) { RAD_ERR("read_at on a closed container"); return RAD_E_STATE; }
     if (off < 0 || bytes < 0 || off > size_ || bytes > size_ - off) {
         RAD_ERR("read_at [%lld, %lld) is outside the %lld-byte container",
                 (long long)off, (long long)(off + bytes), (long long)size_);
@@ -55,7 +59,7 @@ int RadFile::read_at(void* dst, int64_t bytes, int64_t off) const {
     }
     uint8_t* p = (uint8_t*)dst;
     while (bytes > 0) {
-        const ssize_t got = ::pread(fd_, p, (size_t)bytes, (off_t)off);
+        const int64_t got = file_.read_at(p, bytes, off);
         if (got < 0) {
             if (errno == EINTR) continue;
             RAD_ERR("%s: pread at %lld: %s", path_.c_str(), (long long)off, std::strerror(errno));
@@ -72,19 +76,25 @@ int RadFile::read_at(void* dst, int64_t bytes, int64_t off) const {
 }
 
 void RadFile::drop_blob_cache() const {
+#ifndef _WIN32
+    const int fd_ = static_cast<int>(file_.native_handle());
     if (!base_ || !hdr_ || fd_ < 0) return;
     const int64_t tables = (int64_t)hdr_->data_off < size_ ? (int64_t)hdr_->data_off : size_;
     if (tables >= size_) return;
     /* Unmap first, then drop the cache: the kernel cannot drop a page still mapped here. */
     ::madvise(base_ + tables, (size_t)(size_ - tables), MADV_DONTNEED);
     ::posix_fadvise(fd_, (off_t)tables, (off_t)(size_ - tables), POSIX_FADV_DONTNEED);
+#endif
 }
 
 /* Advisory, with no madvise: the load reads with pread and never maps these pages. The one region
  * read through the mapping (a Tier::Mapped table) is never passed here. */
 void RadFile::drop_range(int64_t off, int64_t bytes) const {
+#ifndef _WIN32
+    const int fd_ = static_cast<int>(file_.native_handle());
     if (fd_ < 0 || bytes <= 0) return;
     ::posix_fadvise(fd_, (off_t)off, (off_t)bytes, POSIX_FADV_DONTNEED);
+#endif
 }
 
 int RadFile::open(const char* path) {
@@ -92,12 +102,11 @@ int RadFile::open(const char* path) {
     if (!path || !*path) return RAD_E_INVAL;
     path_ = path;
 
-    fd_ = ::open(path, O_RDONLY | O_CLOEXEC);
-    if (fd_ < 0) { RAD_ERR("%s: %s", path, std::strerror(errno)); return RAD_E_IO; }
-
-    struct stat st{};
-    if (::fstat(fd_, &st) != 0) { RAD_ERR("%s: %s", path, std::strerror(errno)); close(); return RAD_E_IO; }
-    size_ = (int64_t)st.st_size;
+    std::string error;
+    if (!file_.open(path, platform::File::Read, &error)) {
+        RAD_ERR("%s: %s", path, error.c_str()); return RAD_E_IO;
+    }
+    size_ = file_.size();
     if (size_ < (int64_t)sizeof(RadFileHeader)) {
         RAD_ERR("%s: %lld bytes is shorter than a .rad header (%zu)", path,
                 (long long)size_, sizeof(RadFileHeader));
@@ -105,9 +114,8 @@ int RadFile::open(const char* path) {
         return RAD_E_FORMAT;
     }
 
-    void* m = ::mmap(nullptr, (size_t)size_, PROT_READ, MAP_PRIVATE, fd_, 0);
-    if (m == MAP_FAILED) { RAD_ERR("%s: mmap: %s", path, std::strerror(errno)); close(); return RAD_E_IO; }
-    base_ = (uint8_t*)m;
+    if (!view_.open(file_, 0, size_)) { RAD_ERR("%s: mapping failed", path); close(); return RAD_E_IO; }
+    base_ = const_cast<uint8_t*>(view_.data());
 
     int s = validate();
     if (s < 0) { close(); return s; }
@@ -118,6 +126,7 @@ int RadFile::open(const char* path) {
      * MADV_SEQUENTIAL drops pages behind the pointer, which hurts when several cursors read
      * different regions. Tier::Mapped weights later advise their own range MADV_RANDOM
      * (engine_bringup.cpp), which wins for that sub-range. */
+#ifndef _WIN32
     const int64_t tables = (int64_t)hdr_->data_off < size_ ? (int64_t)hdr_->data_off : size_;
     ::madvise(base_, (size_t)tables, MADV_WILLNEED);
     /* A container extended in place (RadWriter::begin_append) keeps its tables past the blob. */
@@ -125,6 +134,7 @@ int RadFile::open(const char* path) {
     if ((int64_t)hdr_->str_off >= blob_end && blob_end < size_)
         ::madvise(base_ + (blob_end & ~(int64_t)(RAD_ALIGN_UNIT - 1)),
                   (size_t)(size_ - (blob_end & ~(int64_t)(RAD_ALIGN_UNIT - 1))), MADV_WILLNEED);
+#endif
     s = index_experts();
     if (s < 0) { close(); return s; }
 
@@ -622,6 +632,7 @@ void RadWriter::abort() {
 
 /* Other processes holding the file open (/proc/<pid>/fd) or mapped (/proc/<pid>/maps). Processes
  * this user cannot inspect are not counted. */
+#ifndef _WIN32
 static std::vector<long> other_users(dev_t dev, ino_t ino) {
     std::vector<long> who;
     DIR* d = ::opendir("/proc");
@@ -668,7 +679,14 @@ static std::vector<long> other_users(dev_t dev, ino_t ino) {
     return who;
 }
 
+#endif
 int RadWriter::begin_append(const char* path, const RadFile& old) {
+#ifdef _WIN32
+    // Never silently skip the Linux cross-process safety check. New-container
+    // conversion works; in-place mutation requires a separately qualified lock.
+    RAD_ERR("in-place container append is not supported on native Windows yet");
+    return RAD_E_UNSUPPORTED;
+#else
     if (began_) return RAD_E_STATE;
     if (!path || !*path || !old.is_open()) return RAD_E_INVAL;
     path_ = path;
@@ -716,6 +734,7 @@ int RadWriter::begin_append(const char* path, const RadFile& old) {
     append_ = true;
     began_  = true;
     return RAD_OK;
+#endif
 }
 
 int64_t RadWriter::add_existing(const Weight& w, const RadFile& old, const RadFileEntry& e) {
@@ -990,7 +1009,7 @@ int RadWriter::write_plane(int64_t idx, int k, int64_t off, const void* data, in
     const uint8_t* q = (const uint8_t*)data;
     int64_t at = spill_base_ + (int64_t)p.offset + off, n = bytes;
     while (n > 0) {
-        const ssize_t w = ::pwrite(fd_spill_, q, (size_t)n, (off_t)at);
+        const ssize_t w = ::pwrite(fd_spill_, q, (size_t)n, at);
         if (w < 0) {
             if (errno == EINTR) continue;
             RAD_ERR("%s: %s", append_ ? path_.c_str() : spill_path_.c_str(), std::strerror(errno));
@@ -1079,8 +1098,8 @@ int RadWriter::set_vocab_section(const void* blob, int64_t bytes) {
 static int write_all(int fd, const void* p, int64_t n) {
     const uint8_t* q = (const uint8_t*)p;
     while (n > 0) {
-        ssize_t w = ::write(fd, q, (size_t)n);
-        if (w < 0) { if (errno == EINTR) continue; return RAD_E_IO; }
+        ssize_t w = ::write(fd, q, (unsigned)std::min<int64_t>(n, 1ll << 30));
+        if (w <= 0) { if (w < 0 && errno == EINTR) continue; return RAD_E_IO; }
         q += w; n -= w;
     }
     return RAD_OK;
@@ -1089,8 +1108,8 @@ static int write_all(int fd, const void* p, int64_t n) {
 static int pwrite_all(int fd, const void* p, int64_t n, int64_t at) {
     const uint8_t* q = (const uint8_t*)p;
     while (n > 0) {
-        ssize_t w = ::pwrite(fd, q, (size_t)n, (off_t)at);
-        if (w < 0) { if (errno == EINTR) continue; return RAD_E_IO; }
+        ssize_t w = ::pwrite(fd, q, (size_t)n, at);
+        if (w <= 0) { if (w < 0 && errno == EINTR) continue; return RAD_E_IO; }
         q += w; n -= w; at += w;
     }
     return RAD_OK;
@@ -1225,7 +1244,7 @@ int RadWriter::finish() {
      * blob's tail may be unwritten alignment. A failure of either leaves a file that is short or
      * not durable, so it fails the write rather than report a container that is not there. */
     if (sealed_) {
-        if (::ftruncate(fd_out_, (off_t)h.file_bytes) != 0 || ::fsync(fd_out_) != 0) {
+        if (::ftruncate(fd_out_, (int64_t)h.file_bytes) != 0 || ::fsync(fd_out_) != 0) {
             RAD_ERR("%s: %s", path_.c_str(), std::strerror(errno));
             abort();
             return RAD_E_IO;
@@ -1275,7 +1294,7 @@ int RadWriter::finish() {
     }
 #endif
     if (left > 0) {
-        if (::lseek(fd_spill_, (off_t)done, SEEK_SET) < 0) {
+        if (::lseek(fd_spill_, done, SEEK_SET) < 0) {
             RAD_ERR("%s: %s", spill_path_.c_str(), std::strerror(errno)); abort(); return RAD_E_IO;
         }
         std::vector<uint8_t> buf(1 << 20);
@@ -1377,7 +1396,7 @@ int RadWriter::finish_append() {
         put(aux_vocab_blob_.data(), (int64_t)aux_vocab_blob_.size(),
             h.reserved[RAD_HDR_AUX_VOCAB_OFF]);
     put(prof_.data(), (int64_t)(prof_.size() * sizeof(RadFileProfile)), h.prof_off);
-    if (st >= 0 && ::ftruncate(fd_out_, (off_t)off) != 0) st = RAD_E_IO;
+    if (st >= 0 && ::ftruncate(fd_out_, (int64_t)off) != 0) st = RAD_E_IO;
     /* Make everything durable before the new header names it. */
     if (st >= 0 && ::fsync(fd_out_) != 0) st = RAD_E_IO;
     if (st < 0) { RAD_ERR("%s: %s", path_.c_str(), std::strerror(errno)); abort(); return st; }

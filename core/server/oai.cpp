@@ -1,6 +1,8 @@
 #include "oai.h"
 #include "http.h"
 #include "json_partial.h"
+#include "query_span.h"
+#include "kvmem/cache_owner.hpp"
 #include "rad_internal.h"
 #include "mm/processor.h"
 #include "server/nemotron35.h"
@@ -265,6 +267,7 @@ const char* kAcceptedCommon[] = {
     "control_vector",
     "ngram_ban_n", "ngram_window", "ngram_whitelist", "no_repeat_ngram_whitelist",
     "no_repeat_ngram_size", "no_repeat_ngram_window_size",
+    "prompt_cache_key", "promptCacheKey", "kvmem",
 };
 
 const char* kAcceptedChat[] = {
@@ -292,7 +295,7 @@ const char* kAcceptedEmbedding[] = { "model", "input", "messages", "encoding_for
  * shows only undecided fields. */
 const char* kInert[] = {
     /* OpenAI's and OpenRouter's bookkeeping */
-    "user", "metadata", "store", "service_tier", "safety_identifier", "prompt_cache_key",
+    "user", "metadata", "store", "service_tier", "safety_identifier",
     "prediction",
     /* llama.cpp's own speed, slot and transport knobs */
     "cache_prompt", "id_slot", "n_cache_reuse", "backend_sampling", "reasoning_control",
@@ -1030,6 +1033,25 @@ static int parse_sampling(const json& b, const OaiLimits& lim, OaiRequest* r, Ap
             return RAD_E_INVAL;
         }
     }
+    kvmem::CacheOwnerHints owner;
+    if(sid!=b.end() && sid->is_string())owner.legacy_session=sid->get<std::string>();
+    for(const char* name:{"prompt_cache_key","promptCacheKey"}) {
+        auto value=b.find(name);if(value==b.end() || value->is_null())continue;
+        if(!value->is_string()){*err=err_bad(name,"expected a string");return RAD_E_INVAL;}
+        (name==std::string("prompt_cache_key") ? owner.prompt : owner.sdk_prompt)=value->get<std::string>();
+    }
+    auto ext=b.find("kvmem");
+    if(ext!=b.end() && !ext->is_null()) {
+        if(!ext->is_object()){*err=err_bad("kvmem","expected an object");return RAD_E_INVAL;}
+        auto key=ext->find("conversation_id");
+        if(key!=ext->end() && !key->is_null()) {
+            if(!key->is_string()){*err=err_bad("kvmem.conversation_id","expected a string");return RAD_E_INVAL;}
+            owner.conversation=key->get<std::string>();
+        }
+    }
+    try{r->cache_owner=kvmem::resolve_cache_owner(owner).value_or("");}
+    catch(const std::invalid_argument& error){*err=err_bad("cache_owner",error.what());return RAD_E_INVAL;}
+
 
     RAD_TRY(apply_sampler_order(b, &r->sp, err));
 
@@ -2362,6 +2384,72 @@ int parse_chat_request(const std::string& body, const OaiDeps& d, const OaiLimit
             }
         }
     }
+    const auto encode_prefix = [&](const std::string& text) {
+        const auto encode = [&](const std::string& part) { return d.tok->encode(part, false, true); };
+        if (!p.media) return encode(text);
+        return encode_media_prefix(text, RAD_MEDIA_MARKER, p.media->items.size(), encode,
+            [&](size_t i) -> const std::vector<int32_t>& { return p.media->items[i].item->expand; });
+    };
+    if (lim.capture_query_span && messages.is_array()) {
+        auto history_opt = opt;
+        history_opt.add_generation_prompt = false; history_opt.quiet = true;
+        ChatRender history_render;
+        std::string history_why;
+        if (lim.capture_history_boundary && opt.add_generation_prompt &&
+            d.chat->apply(messages, tools, history_opt, &history_render, &history_why) >= 0)
+            p.history_end = prove_history_end(rendered, history_render.prompt, p.tokens,
+                encode_prefix);
+        // Render structured message prefixes and verify their exact token
+        // prefixes. Text resembling a delimiter is never a boundary oracle.
+        json prefix_messages = json::array();
+        int32_t boundary = 0;
+        for (const auto& message : messages) {
+            if(p.history_fallback_end<0 && message.value("role",std::string{})=="assistant")
+                p.history_fallback_end=boundary;
+            prefix_messages.push_back(message);
+            ChatRender partial; std::string why;
+            if (d.chat->apply(prefix_messages,tools,history_opt,&partial,&why) < 0) {
+                p.message_spans.clear(); break;
+            }
+            const auto end = prove_history_end(rendered,partial.prompt,p.tokens,
+                encode_prefix);
+            if (end <= boundary) { p.message_spans.clear(); break; }
+            p.message_spans.emplace_back(boundary,end); boundary=end;
+        }
+        // Only a new final user message grants cold-history Query. Tool
+        // continuation does not inherit the previous user's query span.
+        for (size_t i = !messages.empty() && str_or(messages.back(), "role") == "user" ? messages.size() : 0; i-- > 0;) {
+            if (str_or(messages[i], "role") != "user") continue;
+            const auto c = messages[i].find("content");
+            if (c == messages[i].end()) break;
+            std::string content; size_t text_part = size_t(-1);
+            if (c->is_string()) content = c->get<std::string>();
+            else if (c->is_array()) {
+                // The last text part is the explicit question of a multimodal
+                // user turn. Images stay mandatory; they are not Query rows.
+                for (size_t j=c->size(); j-- > 0;) {
+                    const auto& part=(*c)[j];
+                    if (str_or(part,"type")=="text" && part.contains("text") && part["text"].is_string()) {
+                        content=part["text"].get<std::string>();text_part=j;break;
+                    }
+                }
+            }
+            if (content.empty()) break;
+            const auto marker = random_id("query-span-");
+            auto probe_messages = messages;
+            if (text_part==size_t(-1)) probe_messages[i]["content"] = marker;
+            else probe_messages[i]["content"][text_part]["text"] = marker;
+            auto probe_opt = opt; probe_opt.quiet = true;
+            ChatRender probe;
+            std::string probe_why;
+            if (d.chat->apply(probe_messages, tools, probe_opt, &probe, &probe_why) >= 0) {
+                const auto span = prove_query_span(rendered, probe.prompt, marker, content, p.tokens,
+                    encode_prefix);
+                p.query_begin = span.first; p.query_end = span.second;
+            }
+            break;
+        }
+    }
     if (p.tokens.empty()) {
         *err = err_bad("messages", "the rendered prompt tokenised to nothing");
         return RAD_E_INVAL;
@@ -2996,6 +3084,10 @@ json timings_json(const TimingsOut& t) {
     };
     const json pms = t.prompt_ms >= 0.0 ? json(t.prompt_ms) : json(nullptr);
     json o;
+    if(t.image_tokens) o["image"] = {{"decode_ms",t.image_decode_ns/1e6},
+        {"preprocess_ms",t.image_preprocess_ns/1e6},{"queue_ms",t.image_queue_ns/1e6},
+        {"encode_ms",t.image_encode_ns/1e6},{"cache_hits",t.image_cache_hits},
+        {"cache_misses",t.image_cache_misses},{"tokens",t.image_tokens}};
     o["cache_n"]                = t.cache_n;
     o["prompt_n"]               = t.prompt_n;
     o["prompt_ms"]              = pms;

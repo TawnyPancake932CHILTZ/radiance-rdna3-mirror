@@ -208,16 +208,16 @@ __device__ __forceinline__ void r4d_archk_wait(unsigned int* my_flags, unsigned 
 // writes and reads its words of the mirror, and the check's barriers order the two; a failed try's
 // copy is overwritten by the next.
 template <typename V>
-__device__ __forceinline__ V r4d_archk_keep(const V* p, long md) {
+__device__ __forceinline__ V r4d_archk_keep(const V* p, int64_t md) {
   const V v = *p;
   if (md) *reinterpret_cast<V*>(reinterpret_cast<uintptr_t>(p) + md) = v;
   return v;
 }
 template <typename V>
-__device__ __forceinline__ const V* r4d_archk_moved(const V* p, long md) {
+__device__ __forceinline__ const V* r4d_archk_moved(const V* p, int64_t md) {
   return reinterpret_cast<const V*>(reinterpret_cast<uintptr_t>(p) + md);
 }
 // The offset of an instance's mirror from its slots, from the launcher's `stage` (0: none).
-__device__ __forceinline__ long r4d_archk_md(long stage, const void* my_scratch) {
-  return stage ? stage - (long)reinterpret_cast<uintptr_t>(my_scratch) : 0;
+__device__ __forceinline__ int64_t r4d_archk_md(int64_t stage, const void* my_scratch) {
+  return stage ? stage - (int64_t)reinterpret_cast<uintptr_t>(my_scratch) : 0;
 }

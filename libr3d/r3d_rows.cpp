@@ -48,7 +48,11 @@
 #define R3D_BUILD_TARGET "gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151"
 #endif
 
+#ifdef _WIN32
+#include "r3d_windows_device.h"
+#else
 #include <dirent.h>
+#endif
 
 #include <cstddef>
 #include <cstdio>
@@ -402,6 +406,41 @@ static const RadParamSpec pGdnConvRecurrent[] = { P_INT("q_len"), P_INT("head_k"
                                                  P_F64O("scale"), P_F64O("eps"), P_F64O("l2_eps"),
                                                  P_F64O("softplus_thr"), P_STRO("act"),
                                                  P_INTO("state_fp16"), P_STRO("state_form") };
+static const RadParamSpec pGdnConvRecurrentUpdateHad[] = {
+    P_INT("q_len"),
+    P_INT("head_k"),
+    P_INT("head_v"),
+    P_INT("conv_width"),
+    P_INTO("n_head_v"),
+    P_F64O("scale"),
+    P_F64O("eps"),
+    P_F64O("l2_eps"),
+    P_F64O("softplus_thr"),
+    P_STRO("act"),
+    P_INTO("state_fp16"),
+    P_STRO("state_form"),
+    P_INTO("group"),
+};
+static const RadOperandSpec oGdnConvRecurrentUpdateHad[] = {
+    { "x",            RAD_OPD_IN,     0 },
+    { "conv_w",       RAD_OPD_WEIGHT, 0 },
+    { "conv_b",       RAD_OPD_WEIGHT, 1 },
+    { "conv_state",   RAD_OPD_INOUT,  0 },
+    { "conv_idx",     RAD_OPD_IN,     0 },
+    { "a",            RAD_OPD_IN,     0 },
+    { "b",            RAD_OPD_IN,     0 },
+    { "A_log",        RAD_OPD_WEIGHT, 0 },
+    { "dt_bias",      RAD_OPD_WEIGHT, 0 },
+    { "state",        RAD_OPD_INOUT,  0 },
+    { "state_idx",    RAD_OPD_IN,     0 },
+    { "num_accepted", RAD_OPD_IN,     0 },
+    { "cu",           RAD_OPD_IN,     0 },
+    { "z",            RAD_OPD_IN,     0 },
+    { "norm_w",       RAD_OPD_WEIGHT, 0 },
+    { "o",            RAD_OPD_OUT,    0 },
+    { "o_q",          RAD_OPD_OUT,    0 },
+    { "o_scale",      RAD_OPD_OUT,    0 },
+};
 static const RadOperandSpec oGdnConvRecurrent[] = { { "x", RAD_OPD_IN, 0 },
                                                    { "conv_w", RAD_OPD_WEIGHT, 0 },
                                                    { "conv_b", RAD_OPD_WEIGHT, 1 },
@@ -734,6 +773,8 @@ static const RadOpSchema kSchemas[] = {
             "k^T, o = S q, per token against a paged fp32 state cache; the gated RMS norm is "
             "folded in when `z` and `norm_w` are present."),
 
+    SCHEMA("gdn_conv_recurrent_update_had", pGdnConvRecurrentUpdateHad, oGdnConvRecurrentUpdateHad,
+           "RDNA4-derived conv/recurrent gated norm and FWHT128 int8 epilogue"),
     SCHEMA("gdn_conv_recurrent_update", pGdnConvRecurrent, oGdnConvRecurrent,
             "gdn_conv_update followed by gdn_recurrent_update, with q, k and v never written: the "
             "operands are the convolution's (`conv_idx` is its state_idx) and then the recurrence's "
@@ -1430,10 +1471,28 @@ static const RadConstraint cRmsQuantFp8[] = { C_IN("dtype", "bf16"), C_EQ("group
 static const RadConstraint cSampleF32[]      = { C_GE("n_vocab", 1) };
 static const RadConstraint cSampleLogprobs[] = { C_GE("n_vocab", 1), C_GE("k", 1), C_LE("k", 64) };
 
-/* The attention rows bind the two dtype keys, the head width the kernel's tile is built for, and
- * the q_len bucket boundary the two kernels are split at. `gqa`, `window` and `causal` are left
- * free: the kernel walks the mask for any gqa the shim accepts and any window, and a constraint on
- * them would only exclude bands it serves. */
+/* Imported h256 rows retain upstream causal-only, GQA6, window-zero support. */
+static const RadConstraint cAttnH256Bf16Decode[] = {
+    C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "bf16"),
+    C_EQ("head_dim", 256), C_EQ("gqa", 6), C_EQ("block_size", 16),
+    C_EQ("window", 0), C_EQ("causal", 1), C_GE("q_len", 1), C_LE("q_len", 10) };
+
+static const RadConstraint cAttnH256Bf16Prefill[] = {
+    C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "bf16"),
+    C_EQ("head_dim", 256), C_EQ("gqa", 6), C_EQ("block_size", 16),
+    C_EQ("window", 0), C_EQ("causal", 1), C_GE("q_len", 11) };
+
+static const RadConstraint cAttnH256Fp8Decode[] = {
+    C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "fp8_e4m3"),
+    C_EQ("head_dim", 256), C_EQ("gqa", 6), C_EQ("block_size", 16),
+    C_EQ("window", 0), C_EQ("causal", 1), C_GE("q_len", 1), C_LE("q_len", 10) };
+
+static const RadConstraint cAttnH256Fp8Prefill[] = {
+    C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "fp8_e4m3"),
+    C_EQ("head_dim", 256), C_EQ("gqa", 6), C_EQ("block_size", 16),
+    C_EQ("window", 0), C_EQ("causal", 1), C_GE("q_len", 11) };
+
+/* The original h128 rows support the masks accepted by their own shims. */
 static const RadConstraint cAttnBf16Decode[]  = { C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "bf16"),
                                                   C_EQ("head_dim", 128), C_LE("q_len", 16) };
 static const RadConstraint cAttnBf16Prefill[] = { C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "bf16"),
@@ -2396,6 +2455,10 @@ static const RadKernelInfo kKernels[] = {
   nullptr, nullptr, nullptr,
   nullptr, nullptr },
 
+{ "gdn_conv_recurrent_update_had_k128_v128", "gdn_conv_recurrent_update_had", "gdn",
+  "Fused recurrent output and Hadamard int8 quantization", "128-wide group", "BF16 round trip before FWHT",
+  RAD_DOMAIN_DEVICE, 60, ROW(cGdnConvRecurrent), NOTUNE,
+  nullptr, nullptr, r3dh_rad_gdn_conv_recurrent_update_had },
 { "gdn_conv_recurrent_update_k128_v128", "gdn_conv_recurrent_update", "gdn",
   "The gated-delta-net decode step as one kernel: the rolling-window conv and the recurrent state "
   "update, with q, k and v never materialised",
@@ -2640,6 +2703,46 @@ static const RadKernelInfo kKernels[] = {
   r3d_shape_attn_paged },
 
 
+{ "attn_paged_h256_gqa6_bf16_decode", "attn_paged", "attn",
+  "gfx11 WMMA h256/gqa6 attention, imported from libhalo",
+  "block_size 16, window 0; decode q_len 1..10, prefill q_len >= 11; "
+  "split-KV requires tolerance-based validation; no bit-identical reference contract",
+  "bf16 query/output, bf16 cache; gfx110x hardware qualification pending",
+  RAD_DOMAIN_DEVICE, R3D_PRIO_ATTN_DECODE,
+  ROW(cAttnH256Bf16Decode), NOTUNE,
+  nullptr, nullptr, r3d_rad_attn_h256_bf16_decode, r3d_attn_h256_decode_scratch,
+  nullptr, nullptr, r3d_shape_attn_paged },
+
+{ "attn_paged_h256_gqa6_bf16_prefill", "attn_paged", "attn",
+  "gfx11 WMMA h256/gqa6 attention, imported from libhalo",
+  "block_size 16, window 0; decode q_len 1..10, prefill q_len >= 11; "
+  "split-KV requires tolerance-based validation; no bit-identical reference contract",
+  "bf16 query/output, bf16 cache; gfx110x hardware qualification pending",
+  RAD_DOMAIN_DEVICE, R3D_PRIO_ATTN_PREFILL,
+  ROW(cAttnH256Bf16Prefill), NOTUNE,
+  nullptr, nullptr, r3d_rad_attn_h256_bf16_prefill, r3d_attn_h256_prefill_scratch,
+  nullptr, nullptr, r3d_shape_attn_paged },
+
+{ "attn_paged_h256_gqa6_fp8_decode", "attn_paged", "attn",
+  "gfx11 WMMA h256/gqa6 attention, imported from libhalo",
+  "block_size 16, window 0; decode q_len 1..10, prefill q_len >= 11; "
+  "split-KV requires tolerance-based validation; no bit-identical reference contract",
+  "bf16 query/output, fp8_e4m3 cache; gfx110x hardware qualification pending",
+  RAD_DOMAIN_DEVICE, R3D_PRIO_ATTN_DECODE,
+  ROW(cAttnH256Fp8Decode), NOTUNE,
+  nullptr, nullptr, r3d_rad_attn_h256_fp8_decode, r3d_attn_h256_decode_scratch,
+  nullptr, nullptr, r3d_shape_attn_paged },
+
+{ "attn_paged_h256_gqa6_fp8_prefill", "attn_paged", "attn",
+  "gfx11 WMMA h256/gqa6 attention, imported from libhalo",
+  "block_size 16, window 0; decode q_len 1..10, prefill q_len >= 11; "
+  "split-KV requires tolerance-based validation; no bit-identical reference contract",
+  "bf16 query/output, fp8_e4m3 cache; gfx110x hardware qualification pending",
+  RAD_DOMAIN_DEVICE, R3D_PRIO_ATTN_PREFILL,
+  ROW(cAttnH256Fp8Prefill), NOTUNE,
+  nullptr, nullptr, r3d_rad_attn_h256_fp8_prefill, r3d_attn_h256_prefill_scratch,
+  nullptr, nullptr, r3d_shape_attn_paged },
+
 /* ------------------------------------------------------------------ r3d_sample_f32.hip
  *
  * The sampler's spine: the row's top-R and the stages that turn its candidate plane into one token.
@@ -2793,11 +2896,9 @@ static const RadKernelInfo kKernels[] = {
  */
 { "gemm_nt_q_w2a8_m16", "gemm_nt_q", "gemm",
   "the vocab projection at decode: 2-bit codes, int8 activations, the zero removed with a_sum",
-  "a wave takes one weight row; lane l owns group l&15 and half of it, 64 codes to a 16-byte load, "
-  "the pair (l, l^16) folding the group in one shuffle; lanes 0..15 hold the per-group terms and "
-  "lane 0 sums the groups in ascending order in one accumulator, which is the reference's order. "
-  "The codes widen to f16 through a bias of 128, so the dot's integer answer comes back with "
-  "B*sum(a) on it and a_sum -- group-major, the reference's own 16-row pad -- removes it",
+  "gfx11 int8 WMMA: one wave shares 16 packed weight rows across 16 activation rows; "
+  "exact integer dots, reference-order zero/scale fold in ascending K128, BF16 store; "
+  "canonical weights stay packed and no GPU metadata is copied to the host",
   "U2 codes b, I8 activations a, f32 a_scale (one per row), the joined b_scale (f16 scale + u8 zero "
   "as rad_planes stores them), f32 a_sum, bf16 y. fp8a8, fp8a16 and w4a8 take their own rows; a zero "
   "plane stored sub-byte (U2/U4/U5) is refused, not approximated -- the bit-extract path is 10 lines "
@@ -3042,6 +3143,9 @@ extern "C" const RadPluginInfo* rad_plugin_info(void) { return &kInfo; }
  * open, so a container without /dev/kfd sees the CPU node alone; with no topology at all there is
  * no card, and the library declines too. */
 extern "C" int rad_plugin_open(void) {
+#ifdef _WIN32
+    return r3d_windows_device_open();
+#else
     const char* root = "/sys/class/kfd/kfd/topology/nodes";
     DIR* d = opendir(root);
     if (!d) return RAD_E_UNSUPPORTED;
@@ -3060,4 +3164,5 @@ extern "C" int rad_plugin_open(void) {
     }
     closedir(d);
     return gfx11 ? RAD_OK : RAD_E_UNSUPPORTED;
+#endif
 }

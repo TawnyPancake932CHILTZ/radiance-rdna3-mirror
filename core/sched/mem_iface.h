@@ -79,6 +79,10 @@ struct IKVManager {
     /* Whether a sequence of this length fits an empty pool. If not, the request fails at once
      * instead of deadlocking the engine (spec §17). */
     virtual bool can_ever_fit(int64_t n_tokens) const = 0;
+    virtual bool can_ever_fit_for(uint64_t seq, int64_t n_tokens) const {
+        return can_ever_fit(n_tokens);
+    }
+    virtual bool canonical(uint64_t seq) const { return true; }
 
     /* Whether `seq` can be grown to `n_tokens` without taking blocks from another sequence.
      * A sequence the manager does not know is not a refusal: the caller adds it first. */
@@ -148,10 +152,25 @@ struct IKVManager {
      * modulo ring_blocks (SeqWindow), so only the slot index recycles, never the table. */
     virtual int64_t first_block_pos(uint64_t seq, int32_t group) const = 0;
 
-    /* Index of the first entry of block_table(seq, group) changed since the previous call;
-     * INT64_MAX if none.
-     * Reading clears it, so the batch builder, which keeps the device copy and stages only the
-     * changed tail, must be the only caller. 0 is always correct (restage the whole table). */
+    /* Offset used ONLY for this step's contiguous write/verify tail:
+     * compact_position = original_position - execution_offset. Ordinary FULL /
+     * WINDOW tables keep the existing first_block_pos rule. A sparse adapter
+     * supplies frontier - retained_tokens after completing its transfers, while
+     * preserving original positions for RoPE and the request ledger. It must
+     * keep all tokens of the scheduled tail contiguous, including draft lookback,
+     * and mark changed tables dirty. This is NOT a historical token coordinate.
+     * The offset is nonnegative and a multiple of this group's page size. */
+    virtual uint64_t window_epoch(uint64_t) const { return 0; }
+    virtual int64_t window_floor(uint64_t) const { return 0; }
+
+    virtual int64_t execution_offset(uint64_t seq, int32_t group) const {
+        return first_block_pos(seq, group);
+    }
+
+    /* THE ENTRIES OF block_table(seq, group) THAT CHANGED since the previous call: everything
+     * below the returned index is unchanged, and INT64_MAX says nothing changed. Reading clears
+     * it, so the batch builder is its one caller: it keeps the device's copy of a table and
+     * stages only what moved. 0 is always a correct answer -- it restages the whole table. */
     virtual int64_t take_table_changes(uint64_t seq, int32_t group) const = 0;
 
     /* The batch builder's reads about (seq, group) in one call (SeqGroupView, mem/seqwindow.h).
@@ -316,8 +335,9 @@ struct KVGeom {
      * group and the position its first block covers. */
     int32_t slot(int gi, const std::vector<int32_t>& bt, int64_t first_pos, int64_t pos) const {
         const G& e = g[(size_t)gi];
+        if (pos < first_pos || first_pos < 0 || e.block_size <= 0) return -1;
         int64_t bi = (pos - first_pos) / e.block_size;
-        if (bi < 0 || bi >= (int64_t)bt.size()) return -1;
+        if (bi >= (int64_t)bt.size() || bt[(size_t)bi] < 0) return -1;
         return (int32_t)(bt[(size_t)bi] * e.block_size + (pos % e.block_size));
     }
 
@@ -439,6 +459,8 @@ struct KVBinding final : IKVManager {
     bool can_ever_fit(int64_t n) const override     { return m->can_ever_fit(n); }
     bool can_grow(uint64_t s, int64_t n) const override { return m->can_grow(s, n); }
     int  release_idle_states() override                 { return m->release_idle_states(); }
+    bool can_ever_fit_for(uint64_t s, int64_t n) const override { return m->can_ever_fit_for(s, n); }
+    bool canonical(uint64_t s) const override { return m->canonical(s); }
     const std::vector<int32_t>& block_table(uint64_t s, int32_t g) const override {
         return m->block_table(s, g);
     }
@@ -472,6 +494,11 @@ struct KVBinding final : IKVManager {
     int     rollback(uint64_t s, int64_t n) override { return m->rollback(s, n); }
     int64_t first_block_pos(uint64_t s, int32_t g) const override {
         return m->first_block_pos(s, g);
+    }
+    uint64_t window_epoch(uint64_t s) const override { return m->window_epoch(s); }
+    int64_t window_floor(uint64_t s) const override { return m->window_floor(s); }
+    int64_t execution_offset(uint64_t s, int32_t g) const override {
+        return m->execution_offset(s, g);
     }
     int64_t take_table_changes(uint64_t s, int32_t g) const override {
         return m->take_table_changes(s, g);

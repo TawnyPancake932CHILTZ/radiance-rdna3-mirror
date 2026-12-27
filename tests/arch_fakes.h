@@ -482,6 +482,15 @@ extern "C" const char* rad_meta_gets(const RadModelMeta* m, const char* key, con
     return dflt;
 }
 
+/* Optional KVMem observation is absent from the recording fake. */
+extern "C" int rad_kv_observing(RadCtx*) { return 0; }
+extern "C" int rad_kv_observe(RadCtx*, int, rad_kvgroup, int64_t, rad_op, RadOperand, RadOperand) {
+    return RAD_OK;
+}
+extern "C" int rad_kv_attention_observe(RadCtx*, int, rad_kvgroup, int64_t, rad_op, RadOperand) {
+    return RAD_OK;
+}
+
 /* -------------------------------------------------------------------- the run-phase ABI */
 extern "C" int rad_issue(RadCtx* c, rad_op op, const RadOperand* opd, int n_opd, int64_t n) {
     RecIssue r;

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cassert>
 #include <cstring>
+#include <set>
 
 namespace rad {
 
@@ -992,6 +993,42 @@ int64_t KVManager::flex_token_bytes() const {
     return (int64_t)std::ceil(b);
 }
 
+int KVManager::mirror_adapter_metadata(const KVManager& leader) {
+    if (&leader == this) return RAD_OK;
+    if (!configured_ || !leader.configured_ || plans_.size() != leader.plans_.size() ||
+        max_seqs_ != leader.max_seqs_ || max_ctx_ != leader.max_ctx_ ||
+        loan_ != leader.loan_ || live_ != leader.live_ ||
+        bucket_blocks_ != leader.bucket_blocks_ || chunk_blocks_ != leader.chunk_blocks_)
+        return RAD_E_INVAL;
+    for (size_t i = 0; i < plans_.size(); ++i) {
+        const auto& a = plans_[i]; const auto& b = leader.plans_[i];
+        if (a.index != b.index || a.kind != b.kind || a.zero != b.zero ||
+            a.n_layers != b.n_layers || a.block_size != b.block_size || a.n_blocks != b.n_blocks ||
+            a.n_states != b.n_states || a.state_copies != b.state_copies ||
+            a.window_blocks != b.window_blocks || a.bytes_per_block != b.bytes_per_block ||
+            a.bytes_per_state != b.bytes_per_state) return RAD_E_INVAL;
+    }
+    try {
+        auto blocks = leader.free_blocks_;
+        auto refs = leader.refcount_;
+        auto cached = leader.cached_;
+        auto cache_only = leader.cache_only_;
+        auto states = leader.free_states_;
+        auto sequences = leader.seqs_;
+        auto peak = leader.short_peak_;
+        auto usable = leader.free_usable_;
+        auto held = leader.held_hist_;
+        // Every potentially throwing copy finished before publication. The
+        // destination's native pools and recurrent/KV bytes remain untouched.
+        free_blocks_.swap(blocks); refcount_.swap(refs); cached_.swap(cached);
+        cache_only_.swap(cache_only); free_states_.swap(states); seqs_.swap(sequences);
+        short_peak_.swap(peak); free_usable_.swap(usable); held_hist_.swap(held);
+        seq_frees_ = leader.seq_frees_;
+        pending_.clear(); clears_.clear();
+        return RAD_OK;
+    } catch (const std::bad_alloc&) { return RAD_E_NOMEM; }
+}
+
 int KVManager::follow(const KVManager& leader) {
     if (leader.loan_ != loan_) apply_loan(leader.loan_);
     return RAD_OK;
@@ -1070,7 +1107,7 @@ bool KVManager::can_grow(uint64_t id, int64_t n_tokens) const {
     for (size_t g = 0; g < plans_.size(); ++g) {
         const auto& p = plans_[g];
         if (p.paged()) {
-            const int64_t first = s->first_block_pos[g] / p.block_size;
+            const int64_t first = execution_offset(id, (int32_t)g) / p.block_size;
             const int64_t want  = ceil_div(n_tokens, p.block_size) - first;
             int64_t need = want - (int64_t)s->blocks[g].size();
             if (need < 0) need = 0;
@@ -1127,6 +1164,180 @@ int KVManager::release_idle_states() {
     return n;
 }
 
+bool KVManager::can_ever_fit_for(uint64_t id, int64_t n_tokens) const {
+    const Seq* s = find(id);
+    if (!s || s->canonical) return can_ever_fit(n_tokens);
+    if (n_tokens < 0 || (!s->canonical && n_tokens < s->sparse_anchor)) return false;
+    for (const auto& p : plans_) {
+        if (p.paged()) {
+            const int64_t n = n_tokens - (p.kind == RAD_KV_FULL ? s->full_offset : 0);
+            if (n < 0 || blocks_for(p.index, n) > p.n_blocks) return false;
+        } else if (p.stateful() && p.n_states < 1) return false;
+    }
+    return true;
+}
+
+bool KVManager::canonical(uint64_t id) const {
+    const Seq* s = find(id);
+    return s && s->canonical;
+}
+
+int KVManager::restore_window_tables(uint64_t id, int64_t frontier, int64_t floor,
+                                     const std::vector<WindowTable>& tables) {
+    Seq* sequence = find(id);
+    if (!sequence || sequence->n_tokens != frontier || frontier < 0 || floor < 0 || floor > frontier ||
+        sequence->window_epoch == UINT64_MAX) return RAD_E_STATE;
+    auto next = tables;
+    std::vector<bool> seen(plans_.size(), false);
+    for (const auto& table : next) {
+        const auto* group = plan(table.group);
+        if (!group || group->kind != RAD_KV_WINDOW || !group->drafter || group->zero ||
+            group->runtime_win || sequence->win[(size_t)table.group].set ||
+            seen[(size_t)table.group] || group->block_size <= 0 ||
+            table.first < 0 || table.first > floor || table.first % group->block_size ||
+            int64_t(table.blocks.size()) != ceil_div(frontier - table.first, group->block_size) ||
+            int64_t(table.blocks.size()) > window_seq_cap(*group)) return RAD_E_INVAL;
+        seen[(size_t)table.group] = true;
+        std::set<int32_t> unique;
+        for (auto page : table.blocks) {
+            if (page < 0 || page >= live_blocks(table.group) ||
+                block_refcount(table.group, page) <= 0 || !unique.insert(page).second)
+                return RAD_E_INVAL;
+        }
+    }
+    for (const auto& group : plans_) {
+        if (group.kind == RAD_KV_WINDOW && !group.zero && !seen[(size_t)group.index])
+            return RAD_E_INVAL;
+    }
+    if (next.empty()) return RAD_E_INVAL;
+    for (const auto& table : next) {
+        auto& free = free_blocks_[(size_t)table.group];
+        free.reserve(free.size() + sequence->blocks[(size_t)table.group].size());
+    }
+    // All validation/allocation precedes reference-count and table publication.
+    for (auto& table : next) {
+        for (auto page : table.blocks) add_ref((size_t)table.group, page);
+        sequence->blocks[(size_t)table.group].swap(table.blocks);
+        for (auto page : table.blocks) drop_block(table.group, page);
+        sequence->first_block_pos[(size_t)table.group] = table.first;
+        sequence->dirty_from[(size_t)table.group] = 0;
+    }
+    sequence->window_floor = floor;
+    ++sequence->window_epoch;
+    return RAD_OK;
+}
+
+uint64_t KVManager::window_epoch(uint64_t id) const {
+    const Seq* s = find(id);
+    return s ? s->window_epoch : 0;
+}
+
+int64_t KVManager::window_floor(uint64_t id) const {
+    const Seq* s = find(id);
+    return s ? s->window_floor : 0;
+}
+
+int64_t KVManager::execution_offset(uint64_t id, int32_t g) const {
+    const Seq* s = find(id);
+    const KVGroupPlan* p = plan(g);
+    if (!s || !p) return 0;
+    return p->kind == RAD_KV_FULL ? s->full_offset : first_block_pos(id, g);
+}
+
+int KVManager::publish_full_tables(uint64_t id, int64_t frontier, int64_t visible,
+                                   const std::vector<FullTable>& tables) {
+    return rewind_full_tables(id, frontier, frontier, visible, tables);
+}
+
+int KVManager::rewind_full_tables(uint64_t id, int64_t expected, int64_t frontier,
+                                  int64_t visible, const std::vector<FullTable>& tables) {
+    return replace_full_tables(id, expected, frontier, visible, tables, false);
+}
+
+int KVManager::restore_full_tables(uint64_t id, int64_t expected, int64_t frontier,
+                                   int64_t visible, const std::vector<FullTable>& tables) {
+    const Seq* s = find(id);
+    if (!s || !s->canonical || expected < 0 || expected > 1 || frontier <= expected) return RAD_E_STATE;
+    return replace_full_tables(id, expected, frontier, visible, tables, true);
+}
+
+int KVManager::replace_full_tables(uint64_t id, int64_t expected, int64_t frontier,
+                                   int64_t visible, const std::vector<FullTable>& tables, bool restoring) {
+    Seq* s = find(id);
+    if (!s) return RAD_E_NOTFOUND;
+    if (expected != s->n_tokens || (!restoring && frontier > expected) || frontier < 0 || visible < 0 || visible > frontier)
+        return RAD_E_STATE;
+    for (const auto& w : s->win) if (w.set) return RAD_E_UNSUPPORTED;
+    // Copy and validate before changing any reference count or sequence table.
+    // The offset only maps the new contiguous tail; the adapter owns historical
+    // positions and must prove partial-tail identity before asking to publish.
+    auto next = tables;
+    std::vector<bool> seen(plans_.size(), false);
+    const int64_t offset = frontier - visible;
+    for (const auto& t : next) {
+        const KVGroupPlan* p = plan(t.group);
+        if (!p || p->kind != RAD_KV_FULL || seen[(size_t)t.group] ||
+            p->block_size <= 0 || offset % p->block_size ||
+            (int64_t)t.blocks.size() != ceil_div(visible, p->block_size)) return RAD_E_INVAL;
+        seen[(size_t)t.group] = true;
+        std::set<int32_t> unique;
+        for (auto b : t.blocks) {
+            if (b < 0 || b >= live_blocks(t.group) ||
+                refcount_[(size_t)t.group][(size_t)b] <= 0 || !unique.insert(b).second)
+                return RAD_E_INVAL;
+        }
+    }
+    bool any = false;
+    for (const auto& p : plans_) {
+        if (p.kind == RAD_KV_FULL) {
+            if (!seen[(size_t)p.index]) return RAD_E_INVAL;
+            any = true;
+        }
+    }
+    if (!any) return RAD_E_UNSUPPORTED;
+    // reserve_specific_block leaves stale heap entries behind. The free heap can
+    // therefore exceed n_blocks when old pages are released: reserve its actual
+    // worst-case growth BEFORE changing tables, so bad_alloc cannot half-publish.
+    for (const auto& t : next) {
+        auto& free = free_blocks_[(size_t)t.group];
+        free.reserve(free.size() + s->blocks[(size_t)t.group].size());
+    }
+    // Rolling windows are never in the sparse full-attention view. At the
+    // same frontier they stay untouched. A rewind/resume invalidates their
+    // old timeline; the native drafter refills from the resumed frontier and
+    // its coverage gate declines proposals until its own window is available.
+    const bool reset_windows = restoring || frontier != expected;
+    const bool has_windows = std::any_of(plans_.begin(), plans_.end(), [](const auto& p) { return p.kind == RAD_KV_WINDOW; });
+    if (reset_windows && has_windows && s->window_epoch == UINT64_MAX) return RAD_E_STATE;
+    if (reset_windows) for (const auto& p : plans_) if (p.kind == RAD_KV_WINDOW) {
+        auto& free = free_blocks_[(size_t)p.index];
+        free.reserve(free.size() + s->blocks[(size_t)p.index].size());
+    }
+    // No allocations/fallible operations after this point. References to retained
+    // pages are taken before old references are dropped, including identical IDs.
+    for (auto& t : next) {
+        for (auto b : t.blocks) add_ref((size_t)t.group, b);
+        s->blocks[(size_t)t.group].swap(t.blocks);
+        for (auto b : t.blocks) drop_block(t.group, b);
+        s->dirty_from[(size_t)t.group] = 0;
+    }
+    if (reset_windows) for (const auto& p : plans_) if (p.kind == RAD_KV_WINDOW) {
+        for (auto b : s->blocks[(size_t)p.index]) drop_block(p.index, b);
+        s->blocks[(size_t)p.index].clear();
+        s->first_block_pos[(size_t)p.index] = frontier / p.block_size * p.block_size;
+        s->dirty_from[(size_t)p.index] = 0;
+    }
+    if (reset_windows && has_windows) {
+        ++s->window_epoch;
+        s->window_floor = frontier;
+    }
+    s->full_offset = offset;
+    s->sparse_anchor = frontier;
+    s->n_tokens = frontier;
+    s->canonical = !restoring && s->canonical && offset == 0;
+    return RAD_OK;
+}
+
 /* ------------------------------------------------------------------ sequences */
 
 KVManager::Seq* KVManager::find(uint64_t s) {
@@ -1170,6 +1381,10 @@ int KVManager::preempt(uint64_t id) {
         if (s->state[g] >= 0) { drop_state((int32_t)g, s->state[g]); s->state[g] = -1; }
     }
     s->n_tokens = 0;
+    s->full_offset = s->sparse_anchor = 0;
+    s->canonical = true;
+    s->window_epoch = 0;
+    s->window_floor = 0;
     ++seq_frees_;
     return RAD_OK;
 }
@@ -1180,7 +1395,9 @@ int KVManager::rollback(uint64_t id, int64_t n_tokens) {
     Seq* s = find(id);
     if (!s) return RAD_E_NOTFOUND;
     if (n_tokens < 0) return RAD_E_INVAL;
-    /* Nothing to free; RAD_OK so "every draft accepted" needs no special path in the caller. */
+    if (!s->canonical && n_tokens < s->sparse_anchor) return RAD_E_STATE;
+    /* Monotone in the other direction is `ensure`'s job. Saying RAD_OK rather than refusing keeps
+     * "every draft token was accepted" -- the good case -- off a special path in the caller. */
     if (n_tokens >= s->n_tokens) return RAD_OK;
     /* A runtime-windowed sequence unwinds nothing: the ring's slots are reused once it is full,
      * so the slots a rejected verify wrote may already hold newer keys. The scheduler gates
@@ -1192,7 +1409,7 @@ int KVManager::rollback(uint64_t id, int64_t n_tokens) {
     for (size_t g = 0; g < plans_.size(); ++g) {
         const auto& p = plans_[g];
         if (!p.paged()) continue;
-        int64_t first = s->first_block_pos[g] / p.block_size;
+        int64_t first = execution_offset(id, (int32_t)g) / p.block_size;
         int64_t want  = ceil_div(n_tokens, p.block_size) - first;
         if (want < 0) {
             /* Below what a WINDOW group retains (n_spec larger than the window): that KV is
@@ -1401,6 +1618,14 @@ void KVManager::release_block(int32_t g, int32_t b) {
     drop_block(g, b);
 }
 
+int KVManager::reserve_release_space(int32_t g, uint64_t n) {
+    if (g < 0 || g >= (int32_t)plans_.size() || !plans_[(size_t)g].paged()) return RAD_E_INVAL;
+    auto& free = free_blocks_[(size_t)g];
+    if (n > free.max_size() - free.size()) return RAD_E_INVAL;
+    free.reserve(free.size() + (size_t)n);
+    return RAD_OK;
+}
+
 int64_t KVManager::cache_only_blocks(int32_t g) const {
     if (g < 0 || g >= (int32_t)cache_only_.size()) return 0;
     return cache_only_[(size_t)g];
@@ -1481,7 +1706,7 @@ int KVManager::ensure(uint64_t id, int64_t n_tokens, int64_t keep_from) {
     for (size_t g = 0; g < plans_.size(); ++g) {
         const auto& p = plans_[g];
         if (p.paged()) {
-            int64_t first = s->first_block_pos[g] / p.block_size;
+            int64_t first = execution_offset(id, (int32_t)g) / p.block_size;
             int64_t want  = s->win[g].set
                 ? window_table_len(p, s->win[g], n_tokens) - first
                 : ceil_div(n_tokens, p.block_size) - first;
@@ -1505,7 +1730,7 @@ int KVManager::ensure(uint64_t id, int64_t n_tokens, int64_t keep_from) {
     for (size_t g = 0; g < plans_.size(); ++g) {
         const auto& p = plans_[g];
         if (p.paged()) {
-            int64_t first = s->first_block_pos[g] / p.block_size;
+            int64_t first = execution_offset(id, (int32_t)g) / p.block_size;
             if (s->n_tokens > 0 && s->n_tokens % p.block_size != 0) {
                 int64_t bi = s->n_tokens / p.block_size - first;
                 if (bi >= 0 && bi < (int64_t)s->blocks[g].size()) {
@@ -1544,6 +1769,7 @@ int KVManager::ensure(uint64_t id, int64_t n_tokens, int64_t keep_from) {
 int KVManager::adopt(uint64_t id, int32_t g, const std::vector<int32_t>& blocks, int64_t n_tokens) {
     Seq* s = find(id);
     if (!s) return RAD_E_NOTFOUND;
+    if (!s->canonical) return RAD_E_STATE;
     const KVGroupPlan* p = plan(g);
     if (!p || !p->paged()) return RAD_E_INVAL;
     /* A runtime window's table is its own reference plus ring, laid out against a floor no cache
@@ -1569,6 +1795,7 @@ int KVManager::adopt(uint64_t id, int32_t g, const std::vector<int32_t>& blocks,
 int KVManager::fork(uint64_t parent, uint64_t child) {
     Seq* pa = find(parent);
     if (!pa) return RAD_E_NOTFOUND;
+    if (!pa->canonical) return RAD_E_UNSUPPORTED;
     if (seqs_.count(child)) return RAD_E_DUPLICATE;
     /* The window is runtime data: a child that shared the table without it would read the ring
      * as if it were a reference. A forking model (speculative decoding) does not carry one. */
@@ -1606,8 +1833,9 @@ int KVManager::fork(uint64_t parent, uint64_t child) {
 int KVManager::make_room(uint64_t id, int64_t n_tokens,
                          const std::vector<uint64_t>& victims,
                          std::vector<uint64_t>* preempted) {
-    /* Fail before preempting anyone if even an empty pool cannot hold it (spec §17). */
-    if (!can_ever_fit(n_tokens)) {
+    /* If it could not fit an empty pool, preempting the whole server would not help. Fail it here
+     * rather than freeing every other sequence and then deadlocking on it (spec §17). */
+    if (!can_ever_fit_for(id, n_tokens)) {
         RAD_WARN("request %llu wants %lld tokens, which exceeds the whole KV pool. Failing it "
                  "rather than preempting the server for a request that still would not fit.",
                  (unsigned long long)id, (long long)n_tokens);
@@ -1620,7 +1848,7 @@ int KVManager::make_room(uint64_t id, int64_t n_tokens,
         for (size_t g = 0; g < plans_.size(); ++g) {
             const auto& p = plans_[g];
             if (p.paged()) {
-                int64_t first = s->first_block_pos[g] / p.block_size;
+                int64_t first = execution_offset(id, (int32_t)g) / p.block_size;
                 int64_t want  = ceil_div(n_tokens, p.block_size) - first;
                 if (p.kind == RAD_KV_WINDOW) {
                     if (s->win[g].set) want = window_table_len(p, s->win[g], n_tokens) - first;
@@ -1818,7 +2046,7 @@ bool KVManager::window_rows(uint64_t id, int64_t pos, std::vector<int32_t>* out)
             return false;
         }
         const int64_t lo = window_lo(p, pos), hi = pos / p.block_size;
-        const int64_t first = s->first_block_pos[g] / p.block_size;
+        const int64_t first = execution_offset(id, (int32_t)g) / p.block_size;
         if (lo < first || hi - first > (int64_t)s->blocks[g].size()) return false;
         for (int64_t j = lo; j < hi; ++j)
             (*out)[row0 + (size_t)(j - lo)] = s->blocks[g][(size_t)(j - first)];

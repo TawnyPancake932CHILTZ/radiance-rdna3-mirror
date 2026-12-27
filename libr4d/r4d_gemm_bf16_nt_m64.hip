@@ -146,15 +146,15 @@ __global__ __launch_bounds__(1024) void r4dchain_gemm_bf16_nt_m64(
 
 // grid = ceil(ceil(N/16)/WV) x ceil(ceil(M/16)/MB) blocks; block = WV*SK waves. MT = MB is
 // compile-time so the accumulators are sized exactly.
-static void gemm_bf16_m64_launch(long a, long w, long c, int M, int K, int N, int WV, int SK,
-                                 int MB, long stream, bool chain);
-void r4d_gemm_bf16_nt_m64(long a, long w, long c, int M, int K, int N, int WV, int SK, int MB,
-                          long stream) {
+static void gemm_bf16_m64_launch(int64_t a, int64_t w, int64_t c, int M, int K, int N, int WV, int SK,
+                                 int MB, int64_t stream, bool chain);
+void r4d_gemm_bf16_nt_m64(int64_t a, int64_t w, int64_t c, int M, int K, int N, int WV, int SK, int MB,
+                          int64_t stream) {
   gemm_bf16_m64_launch(a, w, c, M, K, N, WV, SK, MB, stream, false);
 }
 /* `chain`: the chained form (r4d_rad_gemm_bf16_m64 passes the row's parameter; M <= 64 always). */
-static void gemm_bf16_m64_launch(long a, long w, long c, int M, int K, int N, int WV, int SK,
-                                 int MB, long stream, bool chain) {
+static void gemm_bf16_m64_launch(int64_t a, int64_t w, int64_t c, int M, int K, int N, int WV, int SK,
+                                 int MB, int64_t stream, bool chain) {
   if (WV < 1 || SK < 1 || (int64_t)WV * SK > 1024 / WAVE32)
     throw std::runtime_error("r4d gemm_bf16_nt_m64: invalid threads/block");
   if (K % ((int64_t)SK * 16))
@@ -221,7 +221,7 @@ extern "C" int r4d_rad_gemm_bf16_m64(const RadArgs* a, RadStream s) {
       return R4D_NO(RAD_E_UNSUPPORTED);
     R4D_TRY("gemm_bf16_nt_m64",
             gemm_bf16_m64_launch(r4d_addr(g.a), r4d_addr(g.b), r4d_addr(g.y), (int)g.M, (int)g.K,
-                                 (int)g.N, c.wv, c.sk, c.mb, (long)(uintptr_t)s, chain));
+                                 (int)g.N, c.wv, c.sk, c.mb, (int64_t)(uintptr_t)s, chain));
     return RAD_OK;
 }
 

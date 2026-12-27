@@ -280,6 +280,8 @@ inline void AttnGatedBF16::step(RadCtx* c, const RadBatch* batch) const {
                 bcol(w.qg, 0, g.head_dim, T), RAD_W(w_q_norm), brows(w.q, T));
     RAD_ISSUE_N(c, op_k_norm, T * g.n_head_kv,
                 brows(w.k, T), RAD_W(w_k_norm), brows(w.k, T));
+    if (rad_kv_observing(c))
+        rad_kv_observe(c, layer, kv, g.head_dim, op_rope_q, brows(w.q, T), brows(w.k, T));
     RAD_ISSUE(c, op_rope_q, brows(w.q, T), rope_posmc(g, batch, T));
     RAD_ISSUE(c, op_rope_k, brows(w.k, T), rope_posmc(g, batch, T));
 
@@ -288,6 +290,8 @@ inline void AttnGatedBF16::step(RadCtx* c, const RadBatch* batch) const {
 
     /* The longest query length, not the token count, selects the attention band: a verify step and
      * a prefill chunk can have the same token count at very different q_len. */
+    if (rad_kv_observing(c))
+        rad_kv_attention_observe(c, layer, kv, g.head_dim, op_attn, brows(w.q, T));
     RAD_ISSUE_N(c, op_attn, batch->max_q_len,
                 brows(w.q, T), kv_cache(kv, layer),
                 praw2(table, RAD_I32, batch->n_seq, kvb ? kvb->block_table_pitch : 0),

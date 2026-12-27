@@ -831,7 +831,7 @@ __global__ __launch_bounds__(THR) void scatter_rows_kernel(
 /* The pair layout: a lane owning two consecutive columns, its result stored as one dword. Legal
  * when n, both pitches and the base are even, so every element of every row lands on an even
  * element index -- 4-byte alignment at 2 bytes an element. */
-static inline int row_pair(long base, int n, int ld1, int ld2) {
+static inline int row_pair(int64_t base, int n, int ld1, int ld2) {
     return ((n & 1) == 0) && ((ld1 & 1) == 0) && ((ld2 & 1) == 0) && ((base & 3) == 0);
 }
 
@@ -865,8 +865,8 @@ static inline int row_pair(long base, int n, int ld1, int ld2) {
 /* A row count a dim3 can carry and a grid-strided loop cannot be asked to exceed. */
 static inline int row_count_ok(long long M) { return M > 0 && M <= 0x7fffffffLL; }
 
-static int rmsnorm_launch(long x, long w, long y, int M, int n, float eps, float wadd, float mult,
-                          int x_ld, int y_ld, int wdt, int f32, long stream) {
+static int rmsnorm_launch(int64_t x, int64_t w, int64_t y, int M, int n, float eps, float wadd, float mult,
+                          int x_ld, int y_ld, int wdt, int f32, int64_t stream) {
     if (!x || !y || (wdt != R3D_DT_N && !w)) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (wdt != R3D_DT_N && wdt != R3D_DT_BF16 && wdt != R3D_DT_F32) return -2;
@@ -894,8 +894,8 @@ static int rmsnorm_launch(long x, long w, long y, int M, int n, float eps, float
 }
 
 /* The f32 leg: the same two passes over an f32 row, and a store that narrows nothing. */
-extern "C" int r3d_rmsnorm_f32(long x, long w, long y, int M, int n, float eps, float wadd,
-                               float mult, int x_ld, int y_ld, int wdt, long stream) {
+extern "C" int r3d_rmsnorm_f32(int64_t x, int64_t w, int64_t y, int M, int n, float eps, float wadd,
+                               float mult, int x_ld, int y_ld, int wdt, int64_t stream) {
     if (!x || !y || (wdt != R3D_DT_N && !w)) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (wdt != R3D_DT_N && wdt != R3D_DT_BF16 && wdt != R3D_DT_F32) return -2;
@@ -921,8 +921,8 @@ extern "C" int r3d_rmsnorm_f32(long x, long w, long y, int M, int n, float eps, 
 }
 
 /* The bf16 entry point, in terms of the same body. */
-extern "C" int r3d_rmsnorm_bf16(long x, long w, long y, int M, int n, float eps, float wadd,
-                                float mult, int x_ld, int y_ld, int wdt, long stream) {
+extern "C" int r3d_rmsnorm_bf16(int64_t x, int64_t w, int64_t y, int M, int n, float eps, float wadd,
+                                float mult, int x_ld, int y_ld, int wdt, int64_t stream) {
     return rmsnorm_launch(x, w, y, M, n, eps, wadd, mult, x_ld, y_ld, wdt, 0, stream);
 }
 
@@ -931,9 +931,9 @@ extern "C" int r3d_rmsnorm_bf16(long x, long w, long y, int M, int n, float eps,
  * quantiser's block and must divide n: a partial group would need the standalone quantiser's
  * zero-padded store. Pitches are in elements of their own operand, `s_ld` in scales (dense is
  * n/group). Returns 0, -1, -2, -3 or -4. */
-extern "C" int r3d_rmsnorm_quant_fp8(long x, long res, long w, long q, long s, long ob, int M,
+extern "C" int r3d_rmsnorm_quant_fp8(int64_t x, int64_t res, int64_t w, int64_t q, int64_t s, int64_t ob, int M,
                                      int n, int group, float eps, float wadd, int x_ld, int res_ld,
-                                     int ob_ld, int q_ld, int s_ld, int wdt, long stream) {
+                                     int ob_ld, int q_ld, int s_ld, int wdt, int64_t stream) {
     if (!x || !w || !q || !s) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (group != 128 && group != 256 && group != 512) return -2;
@@ -970,8 +970,8 @@ extern "C" int r3d_rmsnorm_quant_fp8(long x, long res, long w, long q, long s, l
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_layernorm_bf16(long x, long w, long b, long y, int M, int n, float eps,
-                                  int x_ld, int y_ld, long stream) {
+extern "C" int r3d_layernorm_bf16(int64_t x, int64_t w, int64_t b, int64_t y, int M, int n, float eps,
+                                  int x_ld, int y_ld, int64_t stream) {
     if (!x || !w || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (!x_ld) x_ld = n;
@@ -987,8 +987,8 @@ extern "C" int r3d_layernorm_bf16(long x, long w, long b, long y, int M, int n, 
 
 /* The binary pair: one kernel over add/mul, bf16/f32 and the pair layout, with the broadcast
  * expressed as b's row pitch (0 makes one row ride every row). */
-static int binary_launch(long a, long b, long y, int M, int n, int a_ld, int b_ld, int y_ld,
-                         float div, int bcast, int mul, int f32, long stream) {
+static int binary_launch(int64_t a, int64_t b, int64_t y, int M, int n, int a_ld, int b_ld, int y_ld,
+                         float div, int bcast, int mul, int f32, int64_t stream) {
     if (!a || !b || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (!(div != 0.0f) || !std::isfinite(div)) return -2;
@@ -1024,23 +1024,23 @@ static int binary_launch(long a, long b, long y, int M, int n, int a_ld, int b_l
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_add_bf16(long a, long b, long y, int M, int n, int a_ld, int b_ld, int y_ld,
-                            float div, int bcast, long stream) {
+extern "C" int r3d_add_bf16(int64_t a, int64_t b, int64_t y, int M, int n, int a_ld, int b_ld, int y_ld,
+                            float div, int bcast, int64_t stream) {
     return binary_launch(a, b, y, M, n, a_ld, b_ld, y_ld, div, bcast, 0, 0, stream);
 }
 
-extern "C" int r3d_add_f32(long a, long b, long y, int M, int n, int a_ld, int b_ld, int y_ld,
-                           float div, int bcast, long stream) {
+extern "C" int r3d_add_f32(int64_t a, int64_t b, int64_t y, int M, int n, int a_ld, int b_ld, int y_ld,
+                           float div, int bcast, int64_t stream) {
     return binary_launch(a, b, y, M, n, a_ld, b_ld, y_ld, div, bcast, 0, 1, stream);
 }
 
-extern "C" int r3d_mul_bf16(long a, long b, long y, int M, int n, int a_ld, int b_ld, int y_ld,
-                            int bcast, long stream) {
+extern "C" int r3d_mul_bf16(int64_t a, int64_t b, int64_t y, int M, int n, int a_ld, int b_ld, int y_ld,
+                            int bcast, int64_t stream) {
     return binary_launch(a, b, y, M, n, a_ld, b_ld, y_ld, 1.0f, bcast, 1, 0, stream);
 }
 
-extern "C" int r3d_mul_f32(long a, long b, long y, int M, int n, int a_ld, int b_ld, int y_ld,
-                           int bcast, long stream) {
+extern "C" int r3d_mul_f32(int64_t a, int64_t b, int64_t y, int M, int n, int a_ld, int b_ld, int y_ld,
+                           int bcast, int64_t stream) {
     return binary_launch(a, b, y, M, n, a_ld, b_ld, y_ld, 1.0f, bcast, 1, 1, stream);
 }
 
@@ -1058,8 +1058,8 @@ static int cast_pair_ok(int from, int to) {
     return okf && okt;
 }
 
-extern "C" int r3d_cast(long x, long y, int M, int n, int x_ld, int y_ld, int from_dt, int to_dt,
-                        long stream) {
+extern "C" int r3d_cast(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int from_dt, int to_dt,
+                        int64_t stream) {
     if (!x || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (!cast_pair_ok(from_dt, to_dt)) return -2;
@@ -1077,8 +1077,8 @@ extern "C" int r3d_cast(long x, long y, int M, int n, int x_ld, int y_ld, int fr
 }
 
 /* The unary activations: one launcher body, four template arguments. */
-static int unary_launch(long x, long y, int M, int n, int x_ld, int y_ld, int act, int f32,
-                        long stream) {
+static int unary_launch(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int act, int f32,
+                        int64_t stream) {
     if (!x || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (!x_ld) x_ld = n;
@@ -1113,24 +1113,24 @@ static int unary_launch(long x, long y, int M, int n, int x_ld, int y_ld, int ac
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_silu_bf16(long x, long y, int M, int n, int x_ld, int y_ld, long stream) {
+extern "C" int r3d_silu_bf16(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream) {
     return unary_launch(x, y, M, n, x_ld, y_ld, R3D_ACT_SILU, 0, stream);
 }
 
-extern "C" int r3d_gelu_bf16(long x, long y, int M, int n, int x_ld, int y_ld, long stream) {
+extern "C" int r3d_gelu_bf16(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream) {
     return unary_launch(x, y, M, n, x_ld, y_ld, R3D_ACT_GELU, 0, stream);
 }
 
-extern "C" int r3d_sigmoid_bf16(long x, long y, int M, int n, int x_ld, int y_ld, long stream) {
+extern "C" int r3d_sigmoid_bf16(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream) {
     return unary_launch(x, y, M, n, x_ld, y_ld, R3D_ACT_SIGMOID, 0, stream);
 }
 
-extern "C" int r3d_silu_f32(long x, long y, int M, int n, int x_ld, int y_ld, long stream) {
+extern "C" int r3d_silu_f32(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream) {
     return unary_launch(x, y, M, n, x_ld, y_ld, R3D_ACT_SILU, 1, stream);
 }
 
-extern "C" int r3d_act_mul_bf16(long gate, long up, long y, int M, int n, int g_ld, int u_ld,
-                                int y_ld, int act, long stream) {
+extern "C" int r3d_act_mul_bf16(int64_t gate, int64_t up, int64_t y, int M, int n, int g_ld, int u_ld,
+                                int y_ld, int act, int64_t stream) {
     if (!gate || !up || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (act != R3D_ACT_SILU && act != R3D_ACT_GELU && act != R3D_ACT_SIGMOID) return -2;
@@ -1162,8 +1162,8 @@ extern "C" int r3d_act_mul_bf16(long gate, long up, long y, int M, int n, int g_
 
 /* y = silu(gate_up[.., i]) * gate_up[.., n + i]. The gate and the up share one plane, so one pitch
  * carries both halves: `gu_ld` is the fused row's pitch (>= 2n), `y_ld` the output's. */
-extern "C" int r3d_silu_mul_bf16(long gate_up, long y, int M, int n, int gu_ld, int y_ld,
-                                 long stream) {
+extern "C" int r3d_silu_mul_bf16(int64_t gate_up, int64_t y, int M, int n, int gu_ld, int y_ld,
+                                 int64_t stream) {
     if (!gate_up || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (!gu_ld) gu_ld = 2 * n;
@@ -1184,7 +1184,7 @@ extern "C" int r3d_silu_mul_bf16(long gate_up, long y, int M, int n, int gu_ld, 
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_softmax_f32(long x, long y, int M, int n, int x_ld, int y_ld, long stream) {
+extern "C" int r3d_softmax_f32(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream) {
     if (!x || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (!x_ld) x_ld = n;
@@ -1199,8 +1199,8 @@ extern "C" int r3d_softmax_f32(long x, long y, int M, int n, int x_ld, int y_ld,
 /* scale's two legs: the scalar plane's dtype is `s_dt` (bf16 or f32), the row's dtype is the
  * launcher's. A null `s` is -1: the shim refuses a scale with no plane, so a call that reaches
  * here without one is a caller bug, not a scale of zero. */
-static int scale_launch(long x, long s, long y, int M, int n, int s_dt, int x_ld, int y_ld, int f32,
-                        long stream) {
+static int scale_launch(int64_t x, int64_t s, int64_t y, int M, int n, int s_dt, int x_ld, int y_ld, int f32,
+                        int64_t stream) {
     if (!x || !s || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (s_dt != R3D_DT_BF16 && s_dt != R3D_DT_F32) return -2;
@@ -1225,17 +1225,17 @@ static int scale_launch(long x, long s, long y, int M, int n, int s_dt, int x_ld
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_scale_bf16(long x, long s, long y, int M, int n, int s_dt, int x_ld, int y_ld,
-                              long stream) {
+extern "C" int r3d_scale_bf16(int64_t x, int64_t s, int64_t y, int M, int n, int s_dt, int x_ld, int y_ld,
+                              int64_t stream) {
     return scale_launch(x, s, y, M, n, s_dt, x_ld, y_ld, 0, stream);
 }
 
-extern "C" int r3d_scale_f32(long x, long s, long y, int M, int n, int s_dt, int x_ld, int y_ld,
-                             long stream) {
+extern "C" int r3d_scale_f32(int64_t x, int64_t s, int64_t y, int M, int n, int s_dt, int x_ld, int y_ld,
+                             int64_t stream) {
     return scale_launch(x, s, y, M, n, s_dt, x_ld, y_ld, 1, stream);
 }
 
-extern "C" int r3d_fill(long y, int M, int n, int y_ld, int dt, float v, long stream) {
+extern "C" int r3d_fill(int64_t y, int M, int n, int y_ld, int dt, float v, int64_t stream) {
     if (!y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (r3d_dt_size(dt) == 0) return -2;
@@ -1246,9 +1246,9 @@ extern "C" int r3d_fill(long y, int M, int n, int y_ld, int dt, float v, long st
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_rope_bf16(long qkv, long pos, int M, int head_dim, int n_head, int n_head_kv,
+extern "C" int r3d_rope_bf16(int64_t qkv, int64_t pos, int M, int head_dim, int n_head, int n_head_kv,
                              float theta, float scale, int mode, int rot, int qkv_ld,
-                             long stream) {
+                             int64_t stream) {
     if (!qkv || !pos) return -1;
     if (M <= 0 || head_dim <= 0 || n_head <= 0 || n_head_kv < 0) return -2;
     if (rot <= 0) rot = head_dim;
@@ -1268,10 +1268,10 @@ extern "C" int r3d_rope_bf16(long qkv, long pos, int M, int head_dim, int n_head
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_kv_store(long k, long v, long sm, long kv, int M, int head_dim, int n_head_kv,
+extern "C" int r3d_kv_store(int64_t k, int64_t v, int64_t sm, int64_t kv, int M, int head_dim, int n_head_kv,
                             int block_size, int kv_dt, float k_scale, float v_scale, int k_ld,
-                            int v_ld, long long slot_max, long sb, long sh, long so, long sd,
-                            long stream) {
+                            int v_ld, long long slot_max, int64_t sb, int64_t sh, int64_t so, int64_t sd,
+                            int64_t stream) {
     if (!k || !v || !sm || !kv) return -1;
     if (M <= 0 || head_dim <= 0 || n_head_kv <= 0 || block_size <= 0) return -2;
     if (kv_dt != R3D_DT_BF16 && kv_dt != R3D_DT_F16 && kv_dt != R3D_DT_U8) return -2;
@@ -1297,9 +1297,9 @@ extern "C" int r3d_kv_store(long k, long v, long sm, long kv, int M, int head_di
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_embed_lookup(long ids, long wte, long x, int M, int n_embd, int n_vocab,
+extern "C" int r3d_embed_lookup(int64_t ids, int64_t wte, int64_t x, int M, int n_embd, int n_vocab,
                                 int vocab_offset, float wscale, float mult, int x_ld, int w_ld,
-                                int dt, long stream) {
+                                int dt, int64_t stream) {
     if (!ids || !wte || !x) return -1;
     if (M <= 0 || n_embd <= 0 || n_vocab <= 0) return -2;
     if (dt != R3D_DT_BF16 && dt != R3D_DT_F16 && dt != R3D_DT_F32 && dt != R3D_DT_U8) return -2;
@@ -1316,8 +1316,8 @@ extern "C" int r3d_embed_lookup(long ids, long wte, long x, int M, int n_embd, i
 
 /* The row moves: the pitch is in elements and the element size in bytes, both off the dtype, so
  * the kernel's row base is one multiply. */
-extern "C" int r3d_gather_rows(long x, long idx, long y, int M, int n, int x_ld, int y_ld, int dt,
-                               long long src_rows, long stream) {
+extern "C" int r3d_gather_rows(int64_t x, int64_t idx, int64_t y, int M, int n, int x_ld, int y_ld, int dt,
+                               long long src_rows, int64_t stream) {
     if (!x || !idx || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     const int es = r3d_dt_size(dt);
@@ -1331,8 +1331,8 @@ extern "C" int r3d_gather_rows(long x, long idx, long y, int M, int n, int x_ld,
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_scatter_rows(long v, long idx, long x, int M, int n, int v_ld, int x_ld, int dt,
-                                long long dst_rows, long stream) {
+extern "C" int r3d_scatter_rows(int64_t v, int64_t idx, int64_t x, int M, int n, int v_ld, int x_ld, int dt,
+                                long long dst_rows, int64_t stream) {
     if (!v || !idx || !x) return -1;
     if (M <= 0 || n <= 0) return -2;
     const int es = r3d_dt_size(dt);
@@ -1421,9 +1421,9 @@ extern "C" int r3d_rad_rmsnorm(const RadArgs* a, RadStream s) {
 
     const int rc = f32
         ? r3d_rmsnorm_f32(r3d_addr(x), r3d_addr(w), r3d_addr(y), (int)M, (int)n, eps, wadd, mult,
-                          (int)x_ld, (int)y_ld, wdt, (long)(uintptr_t)s)
+                          (int)x_ld, (int)y_ld, wdt, (int64_t)(uintptr_t)s)
         : r3d_rmsnorm_bf16(r3d_addr(x), r3d_addr(w), r3d_addr(y), (int)M, (int)n, eps, wadd, mult,
-                           (int)x_ld, (int)y_ld, wdt, (long)(uintptr_t)s);
+                           (int)x_ld, (int)y_ld, wdt, (int64_t)(uintptr_t)s);
     return r3d_launch_ok(rc);
 }
 
@@ -1488,7 +1488,7 @@ extern "C" int r3d_rad_rmsnorm_quant_fp8(const RadArgs* a, RadStream s) {
     return r3d_launch_ok(r3d_rmsnorm_quant_fp8(
         r3d_addr(x), r3d_addr(res), r3d_addr(w), r3d_addr(q), r3d_addr(sc), r3d_addr(ob), (int)M,
         (int)n, (int)group, eps, wadd, (int)x_ld, (int)res_ld, (int)ob_ld, (int)q_ld, (int)s_ld,
-        wdt, (long)(uintptr_t)s));
+        wdt, (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ layernorm */
@@ -1524,7 +1524,7 @@ extern "C" int r3d_rad_layernorm(const RadArgs* a, RadStream s) {
 
     return r3d_launch_ok(r3d_layernorm_bf16(r3d_addr(x), r3d_addr(w), r3d_addr(b), r3d_addr(y),
                                             (int)M, (int)n, eps, (int)x_ld, (int)y_ld,
-                                            (long)(uintptr_t)s));
+                                            (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ add / mul
@@ -1569,13 +1569,13 @@ static int binary_shim(const RadArgs* a, RadStream s, int mul) {
 
     const int rc = mul
         ? (f32 ? r3d_mul_f32(r3d_addr(A), r3d_addr(B), r3d_addr(Y), (int)M, (int)n, (int)a_ld,
-                             (int)b_ld, (int)y_ld, bcast ? 1 : 0, (long)(uintptr_t)s)
+                             (int)b_ld, (int)y_ld, bcast ? 1 : 0, (int64_t)(uintptr_t)s)
                : r3d_mul_bf16(r3d_addr(A), r3d_addr(B), r3d_addr(Y), (int)M, (int)n, (int)a_ld,
-                              (int)b_ld, (int)y_ld, bcast ? 1 : 0, (long)(uintptr_t)s))
+                              (int)b_ld, (int)y_ld, bcast ? 1 : 0, (int64_t)(uintptr_t)s))
         : (f32 ? r3d_add_f32(r3d_addr(A), r3d_addr(B), r3d_addr(Y), (int)M, (int)n, (int)a_ld,
-                             (int)b_ld, (int)y_ld, div, bcast ? 1 : 0, (long)(uintptr_t)s)
+                             (int)b_ld, (int)y_ld, div, bcast ? 1 : 0, (int64_t)(uintptr_t)s)
                : r3d_add_bf16(r3d_addr(A), r3d_addr(B), r3d_addr(Y), (int)M, (int)n, (int)a_ld,
-                              (int)b_ld, (int)y_ld, div, bcast ? 1 : 0, (long)(uintptr_t)s));
+                              (int)b_ld, (int)y_ld, div, bcast ? 1 : 0, (int64_t)(uintptr_t)s));
     return r3d_launch_ok(rc);
 }
 
@@ -1613,7 +1613,7 @@ extern "C" int r3d_rad_cast(const RadArgs* a, RadStream s) {
     if (!row_count_ok(M) || Mx < M) return R3D_NO(RAD_E_SHAPE);
 
     return r3d_launch_ok(r3d_cast(r3d_addr(x), r3d_addr(y), (int)M, (int)n, (int)x_ld, (int)y_ld,
-                                  from_dt, to_dt, (long)(uintptr_t)s));
+                                  from_dt, to_dt, (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ silu / gelu / sigmoid */
@@ -1641,15 +1641,15 @@ static int unary_shim(const RadArgs* a, RadStream s, int act) {
 
     const int rc = f32
         ? r3d_silu_f32(r3d_addr(x), r3d_addr(y), (int)M, (int)n, (int)x_ld, (int)y_ld,
-                       (long)(uintptr_t)s)
+                       (int64_t)(uintptr_t)s)
         : (act == R3D_ACT_SILU
                ? r3d_silu_bf16(r3d_addr(x), r3d_addr(y), (int)M, (int)n, (int)x_ld, (int)y_ld,
-                               (long)(uintptr_t)s)
+                               (int64_t)(uintptr_t)s)
                : act == R3D_ACT_GELU
                ? r3d_gelu_bf16(r3d_addr(x), r3d_addr(y), (int)M, (int)n, (int)x_ld, (int)y_ld,
-                               (long)(uintptr_t)s)
+                               (int64_t)(uintptr_t)s)
                : r3d_sigmoid_bf16(r3d_addr(x), r3d_addr(y), (int)M, (int)n, (int)x_ld, (int)y_ld,
-                                  (long)(uintptr_t)s));
+                                  (int64_t)(uintptr_t)s));
     return r3d_launch_ok(rc);
 }
 
@@ -1694,7 +1694,7 @@ extern "C" int r3d_rad_act_mul(const RadArgs* a, RadStream s) {
 
     return r3d_launch_ok(r3d_act_mul_bf16(r3d_addr(A), r3d_addr(B), r3d_addr(Y), (int)M, (int)n,
                                           (int)g_ld, (int)u_ld, (int)y_ld, act,
-                                          (long)(uintptr_t)s));
+                                          (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ silu_mul
@@ -1719,7 +1719,7 @@ extern "C" int r3d_rad_silu_mul(const RadArgs* a, RadStream s) {
     if (r3d_numel(gu) < M * 2 * n) return R3D_NO(RAD_E_SHAPE);   // ref's own bound on the plane
 
     return r3d_launch_ok(r3d_silu_mul_bf16(r3d_addr(gu), r3d_addr(y), (int)M, (int)n, (int)gu_ld,
-                                           (int)y_ld, (long)(uintptr_t)s));
+                                           (int)y_ld, (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ softmax
@@ -1742,7 +1742,7 @@ extern "C" int r3d_rad_softmax(const RadArgs* a, RadStream s) {
     if (!row_count_ok(M) || Mx < M) return R3D_NO(RAD_E_SHAPE);
 
     return r3d_launch_ok(r3d_softmax_f32(r3d_addr(x), r3d_addr(y), (int)M, (int)n, (int)x_ld,
-                                         (int)y_ld, (long)(uintptr_t)s));
+                                         (int)y_ld, (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ scale
@@ -1773,9 +1773,9 @@ extern "C" int r3d_rad_scale(const RadArgs* a, RadStream s) {
 
     const int rc = f32
         ? r3d_scale_f32(r3d_addr(x), r3d_addr(sc), r3d_addr(y), (int)M, (int)n, s_dt, (int)x_ld,
-                        (int)y_ld, (long)(uintptr_t)s)
+                        (int)y_ld, (int64_t)(uintptr_t)s)
         : r3d_scale_bf16(r3d_addr(x), r3d_addr(sc), r3d_addr(y), (int)M, (int)n, s_dt, (int)x_ld,
-                         (int)y_ld, (long)(uintptr_t)s);
+                         (int)y_ld, (int64_t)(uintptr_t)s);
     return r3d_launch_ok(rc);
 }
 
@@ -1797,7 +1797,7 @@ extern "C" int r3d_rad_fill(const RadArgs* a, RadStream s) {
 
     const float v = (float)r3d_getf(a, "value", 0.0);
     return r3d_launch_ok(r3d_fill(r3d_addr(y), (int)M, (int)n, (int)y_ld, dt, v,
-                                  (long)(uintptr_t)s));
+                                  (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ rope
@@ -1855,7 +1855,7 @@ extern "C" int r3d_rad_rope(const RadArgs* a, RadStream s) {
 
     return r3d_launch_ok(r3d_rope_bf16(r3d_addr(qkv), r3d_addr(pos), (int)M, (int)head_dim,
                                         (int)n_head, (int)n_head_kv, theta, scale, mode, (int)rot,
-                                        (int)qkv_ld, (long)(uintptr_t)s));
+                                        (int)qkv_ld, (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ kv_store
@@ -1947,7 +1947,7 @@ extern "C" int r3d_rad_kv_store(const RadArgs* a, RadStream s) {
     return r3d_launch_ok(r3d_kv_store(r3d_addr(k), r3d_addr(v), r3d_addr(sm), r3d_addr(kv), (int)T,
                                       (int)head_dim, (int)n_head_kv, (int)block_size, kv_dt,
                                       k_scale, v_scale, (int)k_ld, (int)v_ld, slot_max, sb, sh, so,
-                                      sd, (long)(uintptr_t)s));
+                                      sd, (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ embed_lookup
@@ -1987,7 +1987,7 @@ extern "C" int r3d_rad_embed_lookup(const RadArgs* a, RadStream s) {
 
     return r3d_launch_ok(r3d_embed_lookup(r3d_addr(tok), r3d_addr(wte), r3d_addr(x), (int)M,
                                           (int)n_embd, (int)n_vocab, (int)voff, wscale, mult,
-                                          (int)x_ld, (int)w_ld, dt, (long)(uintptr_t)s));
+                                          (int)x_ld, (int)w_ld, dt, (int64_t)(uintptr_t)s));
 }
 
 /* ------------------------------------------------------------------ gather_rows / scatter_rows */
@@ -2014,7 +2014,7 @@ extern "C" int r3d_rad_gather_rows(const RadArgs* a, RadStream s) {
     /* The source plane's row count, which the shim sees in the descriptor and the kernel cannot:
      * an index at or past it is libref's refused step and takes the zero row here. */
     return r3d_launch_ok(r3d_gather_rows(r3d_addr(x), r3d_addr(idx), r3d_addr(y), (int)M, (int)n,
-                                         (int)x_ld, (int)y_ld, dt, Mx, (long)(uintptr_t)s));
+                                         (int)x_ld, (int)y_ld, dt, Mx, (int64_t)(uintptr_t)s));
 }
 
 extern "C" int r3d_rad_scatter_rows(const RadArgs* a, RadStream s) {
@@ -2039,5 +2039,5 @@ extern "C" int r3d_rad_scatter_rows(const RadArgs* a, RadStream s) {
     /* The destination plane's row count, from the descriptor: an index at or past it writes past
      * the plane, which is the one thing a scatter must not do, so the kernel drops the row. */
     return r3d_launch_ok(r3d_scatter_rows(r3d_addr(v), r3d_addr(idx), r3d_addr(x), (int)M, (int)n,
-                                          (int)v_ld, (int)x_ld, dt, Mx, (long)(uintptr_t)s));
+                                          (int)v_ld, (int)x_ld, dt, Mx, (int64_t)(uintptr_t)s));
 }

@@ -6,9 +6,8 @@
 #include "../format/encoding.h"
 #include "rad_abi_layout.h"
 
-#include <dlfcn.h>
-#include <dirent.h>
-#include <sys/stat.h>
+#include "../platform/module.h"
+#include <filesystem>
 
 #include <algorithm>
 #include <climits>
@@ -24,15 +23,15 @@ namespace {
  * standard C++ and works on every target here. The cast is isolated in one place. */
 template <class Fn>
 Fn dl_fn(void* h, const char* name) {
-    dlerror();
-    return reinterpret_cast<Fn>(dlsym(h, name));
+    return reinterpret_cast<Fn>(platform::module_symbol(h, name));
 }
 
 std::string stem_of(const std::string& path) {
-    size_t slash = path.find_last_of('/');
+    size_t slash = path.find_last_of("/\\");
     std::string base = slash == std::string::npos ? path : path.substr(slash + 1);
-    if (base.size() > 3 && base.compare(base.size() - 3, 3, ".so") == 0)
-        base.resize(base.size() - 3);
+    const size_t extension = std::strlen(platform::module_suffix);
+    if (base.size() > extension && base.compare(base.size() - extension, extension, platform::module_suffix) == 0)
+        base.resize(base.size() - extension);
     if (base.compare(0, 3, "lib") == 0 && base.size() > 3) base.erase(0, 3);
     return base;
 }
@@ -123,10 +122,11 @@ int Registry::stage_(const std::string& path, Staged* out) {
      * and friends), so with RTLD_GLOBAL the first plugin loaded would answer for all later ones.
      * Symbols are looked up per handle. */
     out->code_from = rad::dev_code_mark();
-    out->handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    std::string load_error;
+    out->handle = platform::module_open(path, &load_error);
     out->code_to = rad::dev_code_mark();
     if (!out->handle) {
-        err_("plugin '%s' failed to load: %s", path.c_str(), or_empty(dlerror()));
+        err_("plugin '%s' failed to load: %s", path.c_str(), load_error.c_str());
         return RAD_E_IO;
     }
 
@@ -178,7 +178,7 @@ int Registry::stage_(const std::string& path, Staged* out) {
 }
 
 void Registry::unstage_(Staged& s) {
-    if (s.handle) dlclose(s.handle);
+    platform::module_close(s.handle);
     s.handle = nullptr;
     s.info = nullptr;
 }
@@ -618,22 +618,25 @@ int Registry::load_dirs(const std::vector<std::string>& dirs,
     std::vector<std::string> files, stems;
     std::string where;
     for (const std::string& dir : dirs) {
-        DIR* d = opendir(dir.c_str());
-        if (!d) {
-            err_("plugin directory '%s': %s", dir.c_str(), std::strerror(errno));
+        std::error_code ec;
+        std::filesystem::directory_iterator entries(std::filesystem::path(
+            std::u8string(reinterpret_cast<const char8_t*>(dir.data()), dir.size())), ec);
+        if (ec) {
+            err_("plugin directory '%s': %s", dir.c_str(), ec.message().c_str());
             return RAD_E_IO;
         }
         where += (where.empty() ? "" : ", ") + dir;
         std::vector<std::string> here;
-        while (const dirent* e = readdir(d)) {
-            const std::string n = e->d_name;
-            if (n.size() < 4 || n.compare(n.size() - 3, 3, ".so") != 0) continue;
-            const std::string path = dir + "/" + n;
-            struct stat st {};
-            if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) continue;
-            here.push_back(path);
+        for (auto end = std::filesystem::directory_iterator(); entries != end; entries.increment(ec)) {
+            if (ec) break;
+            const auto& entry = *entries;
+            if (entry.path().extension() != platform::module_suffix) continue;
+            std::error_code file_error;
+            if (!entry.is_regular_file(file_error)) continue;
+            const auto u8 = entry.path().generic_u8string();
+            here.emplace_back(reinterpret_cast<const char*>(u8.data()), u8.size());
         }
-        closedir(d);
+        if (ec) { err_("plugin directory '%s': %s", dir.c_str(), ec.message().c_str()); return RAD_E_IO; }
         std::sort(here.begin(), here.end());
         for (const std::string& f : here) {
             const std::string stem = stem_of(f);
@@ -801,7 +804,7 @@ void Registry::close() {
     for (auto it = set_->plugins.rbegin(); it != set_->plugins.rend(); ++it) {
         if (it->freed) rad_dev_off_free(it->freed);
         if (it->close) it->close();
-        if (it->handle) dlclose(it->handle);
+        platform::module_close(it->handle);
     }
     set_->plugins.clear();
     set_->rows.clear();

@@ -203,9 +203,9 @@ __global__ __launch_bounds__(kBlockThreads) R3D_WAVES(8) void gemm_m16_wmma_spli
  * split), `wv` waves per block (0 = 8), `nt` the weight load's lowering, `scratch` the f32
  * partial arena, sk * M * N * 4 bytes, required when the split is on. Returns 0, -1 a null
  * pointer, -2 a shape it does not serve, -3 a pitch it cannot read, -4 the HIP launch failed. */
-extern "C" int r3d_gemm_nt_f16_m16_wmma(long a, long b, long y, int M, int N, int K, int a_ld,
-                                        int y_ld, int sk, int wv, int nt, long scratch,
-                                        long stream)
+extern "C" int r3d_gemm_nt_f16_m16_wmma(int64_t a, int64_t b, int64_t y, int M, int N, int K, int a_ld,
+                                        int y_ld, int sk, int wv, int nt, int64_t scratch,
+                                        int64_t stream)
 {
     if (!a || !b || !y) return -1;
     if (M < 1 || N < 1 || K < 1) return -2;

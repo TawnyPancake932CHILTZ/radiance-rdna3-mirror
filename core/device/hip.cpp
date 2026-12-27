@@ -26,10 +26,16 @@
 #include <vector>
 #include <cstring>
 #include <cstdio>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <malloc.h>
+#else
 #include <strings.h>
-
 #include <fcntl.h>
 #include <unistd.h>
+#endif
 
 namespace rad {
 namespace {
@@ -83,6 +89,7 @@ int d_set(int device) {
  * The node's `mem_info_vram_used` is also kept open per device for d_vram_used, so an observer
  * reads the card through that descriptor and never through the runtime. */
 constexpr int kMaxVramNodes = 64;
+#ifndef _WIN32
 std::atomic<int> g_vram_used_fd[kMaxVramNodes] = {};   /* 0: not opened; else the fd plus one */
 
 static int64_t sysfs_vram_free(int device, int64_t total) {
@@ -144,6 +151,13 @@ int d_vram_used(int device, int64_t* out) {
     *out = (int64_t)v;
     return RAD_OK;
 }
+#else
+static int64_t sysfs_vram_free(int, int64_t) { return -1; }
+int d_vram_used(int device, int64_t* out) {
+    if (!out || device < 0 || device >= d_count()) return RAD_E_INVAL;
+    return RAD_E_UNSUPPORTED; // No sysfs on Windows; never manufacture a zero.
+}
+#endif
 
 int d_integrated(int device) {
     int v = 0;
@@ -152,6 +166,11 @@ int d_integrated(int device) {
 
 /* /proc/meminfo's MemAvailable in bytes, or -1. */
 static int64_t host_mem_available() {
+#ifdef _WIN32
+    MEMORYSTATUSEX m{};
+    m.dwLength = sizeof m;
+    return GlobalMemoryStatusEx(&m) ? static_cast<int64_t>(m.ullAvailPhys) : -1;
+#else
     FILE* f = std::fopen("/proc/meminfo", "r");
     if (!f) return -1;
     char line[256];
@@ -160,6 +179,7 @@ static int64_t host_mem_available() {
         if (std::sscanf(line, "MemAvailable: %lld kB", &kb) == 1) break;
     std::fclose(f);
     return kb >= 0 ? (int64_t)kb * 1024 : -1;
+#endif
 }
 
 int d_props(int device, RadDeviceProps* out) {
@@ -295,7 +315,11 @@ void* d_alloc(int64_t bytes, int kind) {
             return nullptr;
         case RAD_MEM_HOST:
             /* Pageable, page-aligned so it can be an O_DIRECT target. */
+#ifdef _WIN32
+            p = _aligned_malloc(static_cast<size_t>((bytes + 4095) / 4096 * 4096), 4096);
+#else
             if (posix_memalign(&p, 4096, (size_t)((bytes + 4095) / 4096 * 4096)) != 0) p = nullptr;
+#endif
             if (!p) e = hipErrorOutOfMemory;
             break;
         default:
@@ -313,7 +337,13 @@ void d_free(void* p, int kind) {
     if (!p) return;
     switch (kind) {
         case RAD_MEM_DEVICE:       HIP_NOTE(hipFree(p)); break;
-        case RAD_MEM_HOST:         std::free(p); break;
+        case RAD_MEM_HOST:
+#ifdef _WIN32
+            _aligned_free(p);
+#else
+            std::free(p);
+#endif
+            break;
         case RAD_MEM_HOST_PINNED:
         case RAD_MEM_HOST_MAPPED:
             RAD_WARN("rad_dev_free(%p): pinned host memory is the AQL backend's; leaked", p);

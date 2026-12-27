@@ -11,17 +11,24 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dirent.h>
-#include <execinfo.h>
+
 #include <fstream>
 #include <mutex>
 #include <sstream>
-#include <sys/syscall.h>
 #include <thread>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <dirent.h>
+#include <execinfo.h>
+#include <sys/syscall.h>
 #include <unistd.h>
+#endif
 #include <vector>
 
 namespace rad {
+#ifndef _WIN32
 
 namespace {
 
@@ -211,17 +218,23 @@ std::string stall_describe_thread(pid_t tid, bool stack) {
     return s;
 }
 
+#endif
+
 struct StallWatch::Impl {
     std::string             phase;
     uint64_t                quiet_ns = 0;
     uint64_t                poll_ns = 0;
-    pid_t                   holder = 0;
+    unsigned long           holder = 0;
     std::mutex              mu;
     std::condition_variable cv;
     bool                    stop = false;
     std::thread             th;
 
     void report(uint64_t silent_ns) {
+#ifdef _WIN32
+        RAD_WARN("%s: no progress for %.0f seconds on Windows thread %lu",
+                 phase.c_str(), (double)silent_ns / 1e9, holder);
+#else
         const pid_t me = (pid_t)syscall(SYS_gettid);
         std::string others;
         int n_others = 0;
@@ -243,6 +256,7 @@ struct StallWatch::Impl {
                  "the %s is %s%s\n  A report of a %s that stops here should include these lines.",
                  phase.c_str(), (double)silent_ns / 1e9, phase.c_str(),
                  stall_describe_thread(holder, true).c_str(), others.c_str(), phase.c_str());
+#endif
     }
 
     void run(const std::atomic<uint64_t>& beat) {
@@ -271,8 +285,12 @@ StallWatch::StallWatch(const char* phase, uint64_t quiet_ms) : p_(std::make_uniq
     /* A quarter of the quiet interval, so a report is at most that late, and at most a second. */
     p_->poll_ns = std::max<uint64_t>(1000000ull, std::min<uint64_t>(1000000000ull,
                                                                     p_->quiet_ns / 4));
+#ifdef _WIN32
+    p_->holder = GetCurrentThreadId();
+#else
     p_->holder = (pid_t)syscall(SYS_gettid);
     install_stack_handler();
+#endif
     p_->th = std::thread([this] { p_->run(beat_); });
 }
 

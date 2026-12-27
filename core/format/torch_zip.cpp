@@ -3,10 +3,6 @@
 
 #include <cerrno>
 #include <cstring>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <unordered_map>
 
 namespace rad {
@@ -534,38 +530,25 @@ bool walk(const Machine& m, size_t d, const std::string& prefix, int depth,
 TorchZipFile::~TorchZipFile() { close(); }
 
 void TorchZipFile::close() {
-    if (map_) ::munmap(map_, (size_t)bytes_);
-    if (fd_ >= 0) ::close(fd_);
-    map_ = nullptr;
+    view_.close();
+    file_.close();
     base_ = nullptr;
     bytes_ = 0;
-    fd_ = -1;
     tensors_.clear();
 }
 
 int TorchZipFile::open(const std::string& path, std::string* why) {
     close();
     path_ = path;
-    fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd_ < 0) {
-        *why = std::strerror(errno);
-        return RAD_E_IO;
-    }
-    struct stat st{};
-    if (::fstat(fd_, &st) != 0) {
-        *why = std::strerror(errno);
+    if (!file_.open(path, platform::File::Read, why)) return RAD_E_IO;
+    const int64_t size = file_.size();
+    if (size <= 0 || !view_.open(file_, 0, size)) {
+        *why = size == 0 ? "empty file" : "cannot map " + path;
         close();
-        return RAD_E_IO;
+        return size == 0 ? RAD_E_FORMAT : RAD_E_IO;
     }
-    bytes_ = (uint64_t)st.st_size;
-    void* m = bytes_ ? ::mmap(nullptr, (size_t)bytes_, PROT_READ, MAP_PRIVATE, fd_, 0) : MAP_FAILED;
-    if (m == MAP_FAILED) {
-        *why = bytes_ ? std::string("mmap: ") + std::strerror(errno) : std::string("empty file");
-        close();
-        return bytes_ ? RAD_E_IO : RAD_E_FORMAT;
-    }
-    map_ = (uint8_t*)m;
-    base_ = map_;
+    bytes_ = size;
+    base_ = view_.data();
     const int s = parse(why);
     if (s < 0) close();
     return s;

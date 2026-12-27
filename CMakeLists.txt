@@ -119,6 +119,16 @@ add_library(rad_abi INTERFACE)
 # Plugins link radiance::abi: an ALIAS here, an imported target when installed, so rad_add_plugin
 # (cmake/RadAddPlugin.cmake) needs one body for both.
 add_library(radiance::abi ALIAS rad_abi)
+if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  # Clang's CPU feature builtins require compiler-rt. AMD's Windows HIP link
+  # wrapper does not automatically add the host builtins archive.
+  execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -print-resource-dir
+    OUTPUT_VARIABLE _rad_clang_resources OUTPUT_STRIP_TRAILING_WHITESPACE)
+  set(_rad_builtins "${_rad_clang_resources}/lib/windows/clang_rt.builtins-x86_64.lib")
+  if(EXISTS "${_rad_builtins}")
+    target_link_libraries(rad_abi INTERFACE "$<BUILD_INTERFACE:${_rad_builtins}>")
+  endif()
+endif()
 set_target_properties(rad_abi PROPERTIES EXPORT_NAME abi)
 # CMAKE_INSTALL_FULL_DATADIR, not a literal "share", so it follows the plugin install destination.
 set(RAD_DEFAULT_HOME "${CMAKE_INSTALL_FULL_DATADIR}/radiance" CACHE STRING "default $RADIANCE_HOME")
@@ -262,7 +272,9 @@ if(RAD_HIP_FOUND)
 
   find_library(RAD_HIP_RUNTIME amdhip64 HINTS /opt/rocm/lib ENV ROCM_PATH)
   # The AQL backend writes packets into HSA queues itself (core/device/aql.cpp).
-  find_library(RAD_HSA_RUNTIME hsa-runtime64 HINTS /opt/rocm/lib ENV ROCM_PATH)
+  if(NOT WIN32)
+    find_library(RAD_HSA_RUNTIME hsa-runtime64 HINTS /opt/rocm/lib ENV ROCM_PATH)
+  endif()
 endif()
 
 find_package(Threads REQUIRED)
@@ -289,6 +301,22 @@ endif()
 
 add_subdirectory(vendor)
 add_subdirectory(core)
+
+# Build the selected out-of-tree KVMem targets against this engine and ABI.
+# enable_testing() must precede the adapter subdirectory: add_test() calls made
+# there are omitted from CTestTestfile.cmake when testing is enabled only below.
+if(RAD_BUILD_TESTS)
+  enable_testing()
+endif()
+set(RAD_KVMEM_SOURCE_DIR "" CACHE PATH "KVMem multi-backend framework checkout")
+if(RAD_KVMEM_SOURCE_DIR)
+  if(NOT EXISTS "${RAD_KVMEM_SOURCE_DIR}/backends/radiance/CMakeLists.txt")
+    message(FATAL_ERROR "RAD_KVMEM_SOURCE_DIR must contain the Radiance adapter")
+  endif()
+  set(RADIANCE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+  add_subdirectory("${RAD_KVMEM_SOURCE_DIR}/kvmem" kvmem-core EXCLUDE_FROM_ALL)
+  add_subdirectory("${RAD_KVMEM_SOURCE_DIR}/backends/radiance" kvmem-radiance EXCLUDE_FROM_ALL)
+endif()
 # Kernel plugins, one root directory each. Each holds its kernels, row table and layouts and links
 # only rad_abi, exactly like a plugin written out of tree.
 add_subdirectory(libref)
@@ -305,6 +333,9 @@ endif()
 # its own refuses device-only ops (docs/PLUGIN.md §10).
 if(RAD_HIP_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/libr3d/CMakeLists.txt)
   add_subdirectory(libr3d)
+  if(R3D_QUALIFY_QWEN_IQR)
+    add_subdirectory(libr3diqr)
+  endif()
 endif()
 # libhalo: the Strix Halo (gfx1151) kernel library, built only when RAD_GPU_TARGETS names gfx1151.
 # On a gfx1151 it is preferred over libr3d, which also serves the chip: with no --kernels list the

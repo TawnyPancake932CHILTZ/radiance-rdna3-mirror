@@ -13,6 +13,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include "../platform/file.h"
 
 namespace rad {
 
@@ -45,12 +46,16 @@ public:
     int  open(const char* path, int flags);
     void close();
 
-    bool    is_open() const { return fd_ >= 0; }
+    bool    is_open() const { return file_.valid(); }
     /* Whether the open actually got O_DIRECT. False only under RAD_DIO_ALLOW_BUFFERED. */
     bool    direct() const  { return direct_; }
-    int     fd() const      { return fd_; }
+    bool    resize(int64_t bytes) { return file_.resize(bytes); }
     int64_t size() const;
 
+    /* Raw positional read for the paging verifier's aligned read through EOF. */
+    int64_t read_some_at(void* dst, int64_t off, int64_t bytes) const {
+        return file_.read_at(dst, bytes, off);
+    }
     /* Exact reads and writes: a short transfer is RAD_E_IO, never a partial success, so callers
      * need no byte-count check. */
     int  read_at(void* dst, int64_t off, int64_t bytes);
@@ -64,7 +69,7 @@ public:
 private:
     int  bounce_ready();
 
-    int      fd_      = -1;
+    platform::File file_;
     bool     direct_  = false;
     uint8_t* bounce_  = nullptr;
     int64_t  bounce_bytes_ = 0;

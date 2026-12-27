@@ -9,7 +9,12 @@
 #include <cinttypes>
 #include <ctime>
 #include <iterator>
+#ifdef _WIN32
+#include <io.h>
+#define isatty _isatty
+#else
 #include <unistd.h>
+#endif
 
 namespace rad {
 

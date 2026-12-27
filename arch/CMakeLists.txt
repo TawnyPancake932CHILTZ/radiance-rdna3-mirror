@@ -17,7 +17,20 @@ list(SORT RAD_ARCH_DIRS)
 # resolves through a build-tree directory whose arch/ links to common/.
 set(RAD_ARCH_INCLUDE_ROOT ${CMAKE_BINARY_DIR}/rad_include)
 file(MAKE_DIRECTORY ${RAD_ARCH_INCLUDE_ROOT})
-if(NOT EXISTS ${RAD_ARCH_INCLUDE_ROOT}/arch)
+if(WIN32)
+  # Native Windows builds must not require Developer Mode or symlink privileges.
+  # Refresh at configure time so an existing build never retains stale headers.
+  file(MAKE_DIRECTORY ${RAD_ARCH_INCLUDE_ROOT}/arch)
+  # Windows commonly has no symlink privilege. Track copied headers as configure
+  # inputs so an incremental build cannot silently use an obsolete architecture.
+  file(GLOB_RECURSE RAD_ARCH_COMMON_HEADERS CONFIGURE_DEPENDS
+       RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/common"
+       "${CMAKE_CURRENT_SOURCE_DIR}/common/*")
+  foreach(header IN LISTS RAD_ARCH_COMMON_HEADERS)
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/common/${header}"
+                   "${RAD_ARCH_INCLUDE_ROOT}/arch/${header}" COPYONLY)
+  endforeach()
+elseif(NOT EXISTS ${RAD_ARCH_INCLUDE_ROOT}/arch)
   file(CREATE_LINK ${CMAKE_CURRENT_SOURCE_DIR}/common ${RAD_ARCH_INCLUDE_ROOT}/arch SYMBOLIC)
 endif()
 target_include_directories(rad_abi INTERFACE $<BUILD_INTERFACE:${RAD_ARCH_INCLUDE_ROOT}>)

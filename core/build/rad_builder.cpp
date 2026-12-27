@@ -51,6 +51,15 @@ std::vector<const Program::Miss*> Program::device_holes(bool host_backend) const
         if (m.domain == RAD_DOMAIN_HOST) no_host.emplace(m.index, m.span);
     std::vector<const Miss*> out;
     for (const Miss& m : misses) {
+        /* Whole-region CPU execution is explicit, including weightless encoder attention.
+         * Its device rows are deliberately absent. Require the host row for every band;
+         * a device row must never silently replace a missing forced-host implementation. */
+        const bool forced_host = m.index > 0 && (size_t)m.index < ops.size() &&
+                                 ops[(size_t)m.index].host_forced;
+        if (forced_host) {
+            if (m.domain == RAD_DOMAIN_HOST) out.push_back(&m);
+            continue;
+        }
         if (m.domain == RAD_DOMAIN_HOST) continue;
         const bool host_kernel = no_host.count(std::make_pair(m.index, m.span)) == 0;
         /* An instance with no weight has nothing the planner places, so nothing moves it. */
@@ -2641,6 +2650,50 @@ void Builder::finish_buffer_liveness() {
     if (prog_.scratch_bytes_lane1 > prog_.scratch_bytes) prog_.scratch_bytes_lane1 = prog_.scratch_bytes;
 }
 
+/* Qwen's declared vision tower is one contiguous run. Move its entire run, including
+ * weightless RoPE and attention, before layouts and buffer arenas are finalized.
+ * Refuse a different graph contract rather than silently placing part of it on CPU. */
+int Builder::place_vision_on_cpu() {
+    auto vision = [](const std::string& name) { return name.rfind("v.", 0) == 0; };
+    if (!ref_ && (prog_.encoder_name != "vision" || !prog_.encoder.out ||
+                  !vision(prog_.buffers[prog_.encoder.out].name))) {
+        err(RAD_E_UNSUPPORTED, "CPU vision requires the native Qwen vision tower");
+        return RAD_E_UNSUPPORTED;
+    }
+    size_t first = prog_.ops.size(), last = 0;
+    for (size_t i = 1; i < prog_.ops.size(); ++i)
+        for (rad_weight w : prog_.ops[i].weights)
+            if (w && vision(prog_.weights[w].name)) {
+                first = std::min(first, i); last = std::max(last, i);
+            }
+    if (first > last) {
+        err(RAD_E_UNSUPPORTED, "CPU vision found no complete native vision op run");
+        return RAD_E_UNSUPPORTED;
+    }
+    for (size_t i = first; i <= last; ++i) {
+        const OpInfo& o = prog_.ops[i];
+        for (rad_weight w : o.weights)
+            if (w && !vision(prog_.weights[w].name)) {
+                err(RAD_E_UNSUPPORTED, "CPU vision run mixes language-model weights");
+                return RAD_E_UNSUPPORTED;
+            }
+        if (!ref_) for (const Band& band : o.bands) {
+            const Resolved& host = band.dom[RAD_DOMAIN_HOST];
+            if (!host || host.scratch_bytes > 0) {
+                err(RAD_E_UNSUPPORTED, "CPU vision op '%s' needs a host kernel with no device scratch", o.op.c_str());
+                return RAD_E_UNSUPPORTED;
+            }
+        }
+    }
+    for (size_t i = first; i <= last; ++i) {
+        OpInfo& o = prog_.ops[i]; o.host_forced = true;
+        for (Band& band : o.bands) band.dom[RAD_DOMAIN_DEVICE] = Resolved{};
+    }
+    for (BufferInfo& b : prog_.buffers) if (vision(b.name)) b.decl.domain = RAD_DOMAIN_HOST;
+    if (!ref_) RAD_INFO("vision: CPU execution, ops %zu..%zu; weights mapped from container, activations on host", first, last);
+    return RAD_OK;
+}
+
 int Builder::finish() {
     if (finished_) return status_;
     finished_ = true;
@@ -2702,11 +2755,11 @@ int Builder::finish() {
         /* Reported whole at the end (spec §1 step 4); the engine decides what is fatal. Split by
          * domain, since the tools read only this line. A device miss a host kernel stands in for
          * is not a hole (Program::device_holes; engine_bringup.cpp's miss_report). */
-        const size_t dev = prog_.device_holes(device_is_host()).size();
-        /* Host-only misses are not a warning (see engine_bringup.cpp). */
-        RAD_LOG_AT(dev ? Log::Warn : Log::Debug,
-                   "declare: %zu device band(s) and %zu host band(s) resolved to nothing; "
-                   "run with --debug-graph for the full list", dev, prog_.misses.size() - dev);
+        const size_t required = prog_.device_holes(device_is_host()).size();
+        /* Optional placement misses are not a warning; forced-host misses are required. */
+        RAD_LOG_AT(required ? Log::Warn : Log::Debug,
+                   "declare: %zu required execution band(s) unresolved (%zu total misses); "
+                   "run with --debug-graph for the full list", required, prog_.misses.size());
     }
     return status_;
 }

@@ -1,3 +1,4 @@
+#include "platform/aligned.h"
 /* engine_bringup.cpp -- everything the Engine does once, in order: devices, the container's
  * metadata, the plugins, declare, the placement plan, the weights, the KV pools, the rank threads
  * and the vocabulary. Each numbered section is one component doing its own job.
@@ -5,6 +6,7 @@
  * Separate from engine.cpp (the hot step loop), with which it shares only the Engine's fields.
  */
 #include "engine_priv.h"
+#include "mm/vision_cache.h"
 #include "rad_internal.h"
 #include "engine_hostmem.h"
 #include "kld.h"
@@ -34,9 +36,14 @@
 #include "text/token_view.h"
 #include "text/tokenizer.h"
 
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#endif
 
 #include <cstring>
 #include <fstream>
@@ -78,6 +85,7 @@ namespace rad {
  * Printed alike, host misses would bury a real device hole in thousands of lines. */
 struct MissReport {
     std::vector<std::string> device;   /* one line each; the engine does not start */
+    std::vector<std::string> forced_host; /* explicit CPU execution: a host row is required */
     std::string              host;     /* one line, or empty */
     /* Device misses covered by a host kernel (Tier::Mapped weights); informational. */
     std::string              host_only;
@@ -87,7 +95,8 @@ struct MissReport {
     bool                     lossy_wire = false;
 
     bool operator==(const MissReport& o) const {
-        return device == o.device && host == o.host && host_only == o.host_only &&
+        return device == o.device && forced_host == o.forced_host && host == o.host &&
+               host_only == o.host_only &&
                lossy_wire == o.lossy_wire;
     }
 };
@@ -98,10 +107,17 @@ static MissReport miss_report(const Program& p, bool host_backend) {
     std::map<std::string, std::string>    host_spans;  /* op -> "M <= 64, M in (64, 512]" */
 
     const std::vector<const Program::Miss*> holes = p.device_holes(host_backend);
+    const auto forced_host = [&p](int32_t index) {
+        return index > 0 && (size_t)index < p.ops.size() && p.ops[(size_t)index].host_forced;
+    };
     std::set<std::pair<int32_t, std::string>> no_host;   /* (instance, band) with no host kernel */
     for (const Program::Miss& m : p.misses)
         if (m.domain == RAD_DOMAIN_HOST) no_host.emplace(m.index, m.span);
     for (const Program::Miss* m : holes) {
+        if (m->domain == RAD_DOMAIN_HOST) {
+            r.forced_host.push_back(m->line());
+            continue;
+        }
         long long exact = 1;
         if (m->index > 0 && (size_t)m->index < p.ops.size() &&
             p.ops[(size_t)m->index].base.get_i("exact", &exact) && exact == 0)
@@ -114,6 +130,8 @@ static MissReport miss_report(const Program& p, bool host_backend) {
 
     std::vector<std::string> host_only_ops;
     for (const Program::Miss& m : p.misses) {
+        /* Explicit CPU regions are neither a host fallback nor an optional host placement. */
+        if (forced_host(m.index)) continue;
         if (m.domain != RAD_DOMAIN_HOST) {
             if (std::find(holes.begin(), holes.end(), &m) == holes.end() &&
                 std::find(host_only_ops.begin(), host_only_ops.end(), m.op) ==
@@ -214,6 +232,15 @@ int Engine::usable_cards(std::vector<int>* out) {
 
 /* A /proc/meminfo field ("MemTotal", "MemAvailable") in bytes, or -1 when absent. */
 static int64_t meminfo_bytes(const char* key) {
+#ifdef _WIN32
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    if (!GlobalMemoryStatusEx(&status)) return -1;
+    if (std::strcmp(key, "MemTotal") == 0) return status.ullTotalPhys;
+    if (std::strcmp(key, "MemAvailable") == 0)
+        return std::min(status.ullAvailPhys, status.ullAvailPageFile);
+    return -1;
+#else
     std::ifstream f("/proc/meminfo");
     const std::string want = std::string(key) + ": %lld kB";
     std::string line;
@@ -221,12 +248,17 @@ static int64_t meminfo_bytes(const char* key) {
     while (std::getline(f, line))
         if (std::sscanf(line.c_str(), want.c_str(), &kb) == 1) return (int64_t)kb * 1024;
     return -1;
+#endif
 }
 
 /* The amdgpu driver's cap on the memory every process together pins: RAM less 1/64 and 1.5 GiB
  * (half of RAM less 1/64 below 3 GiB), unless amdgpu.no_system_mem_limit lifts it;
  * ttm.pages_limit does not apply. -1 when lifted (`*lifted` set) or MemTotal is unreadable. */
 static int64_t amdgpu_pin_cap(bool* lifted) {
+#ifdef _WIN32
+    *lifted = false;
+    return -1;
+#else
     {
         std::ifstream f("/sys/module/amdgpu/parameters/no_system_mem_limit");
         std::string v;
@@ -237,6 +269,7 @@ static int64_t amdgpu_pin_cap(bool* lifted) {
     const int64_t reserve = (int64_t)3 << 29;
     const int64_t cap = total - (total >> 6);
     return cap < 2 * reserve ? cap >> 1 : cap - reserve;
+#endif
 }
 
 /* Explain a refused pool allocation from the machine's current state.
@@ -304,6 +337,7 @@ int64_t Engine::host_margin_bytes() const {
 /* See engine_hostmem.h. */
 bool lockable_room(int64_t need, int64_t still, int64_t margin, bool mlocks,
                    std::string* why) {
+#ifndef _WIN32
     long long locked_kb = 0;
     unsigned long long caps = 0;
     {
@@ -322,6 +356,7 @@ bool lockable_room(int64_t need, int64_t still, int64_t margin, bool mlocks,
                    humanb(need).c_str());
         return false;
     }
+#endif
     if (const int64_t avail = meminfo_bytes("MemAvailable");
         avail >= 0 && avail - still - margin < need) {
         *why = fmt("%s of memory is available, %s more is still to be allocated (the pinned host "
@@ -1286,7 +1321,7 @@ int Engine::declare() {
         (void)rad_tools_probe(plugins_, meta_, &pb, cfg_.image_gen_max_pixels, cfg_.image_gen_max_refs);
         /* A tree is verified only behind a step issued ahead (step_loop). The KL mode, which issues
          * none, drafts nothing either (n_spec is 0 there by now), so this never runs under it. */
-        draft_tree_ = cfg_.n_spec > 0 && pb.tree_pays != 0;
+        draft_tree_ = !observer_ && cfg_.n_spec > 0 && pb.tree_pays != 0;
         if (draft_tree_) {
             const char* why = "the model's plugin measured a gain with them";
             RAD_INFO("draft trees: asked -- %s", why);
@@ -1447,6 +1482,7 @@ int Engine::declare() {
             ld.sites_out = &r->lora_sites;
             st[(size_t)ri] = rad_tools_declare(plugins_, meta_, bc, &r->program,
                                                [this, ri](RadBuilder* bb, int64_t lw) {
+                                                   if (cfg_.vision_cpu) RAD_TRY(static_cast<Builder*>(bb)->place_vision_on_cpu());
                                                    return declare_sampler(ri, bb, lw);
                                                },
                                                nullptr, sources(), true,
@@ -1488,6 +1524,11 @@ int Engine::declare() {
                         "one of them cannot run:", who.c_str(), rep[i].device.size());
                 for (const std::string& l : rep[i].device) RAD_ERR("    %s", l.c_str());
             }
+            if (!rep[i].forced_host.empty()) {
+                RAD_ERR("%s: %zu forced-host band(s) resolved to no host kernel:",
+                        who.c_str(), rep[i].forced_host.size());
+                for (const std::string& l : rep[i].forced_host) RAD_ERR("    %s", l.c_str());
+            }
             if (!rep[i].host_only.empty()) RAD_INFO("%s", rep[i].host_only.c_str());
             if (!rep[i].host.empty()) RAD_INFO("%s", rep[i].host.c_str());
         }
@@ -1496,13 +1537,13 @@ int Engine::declare() {
          * so it continues to print the graph and reports the holes in its exit status
          * (Engine::dump). */
         for (const MissReport& m : rep)
-            if (!m.device.empty() && !cfg_.debug_graph) {
+            if ((!m.device.empty() || !m.forced_host.empty()) && !cfg_.debug_graph) {
                 if (m.lossy_wire)
                     RAD_ERR("the band(s) above include the lossy wire --tp-wire wht6 asks for, "
                             "which the loaded kernel libraries do not implement at --tp %d; "
                             "--tp-wire exact asks for the exact one", cfg_.tp);
-                RAD_ERR("not starting: the kernel libraries loaded have no kernel for the device "
-                        "band(s) above, and this model needs them");
+                RAD_ERR("not starting: the kernel libraries loaded have no kernel for the required "
+                        "execution band(s) above, and this model needs them");
                 return RAD_E_UNSUPPORTED;
             }
     }
@@ -1664,6 +1705,7 @@ void Engine::probe_arena_levels() {
                     ld.targets = lora_targets_;
                     const int st = rad_tools_declare(plugins_, meta_, bc, &probe,
                                                      [this, &r](RadBuilder* bb, int64_t lw) {
+                                                         if (cfg_.vision_cpu) RAD_TRY(static_cast<Builder*>(bb)->place_vision_on_cpu());
                                                          return declare_sampler(r.index, bb, lw,
                                                                                 true);
                                                      },
@@ -1736,7 +1778,8 @@ int Engine::plan() {
          * after the tables are placed, outside every pool. */
         int64_t ck_slot = 0, host_arenas = 0;
         bool ngram_device = false, ngram_host = false;
-        const int64_t ctx = cfg_.max_ctx ? cfg_.max_ctx : meta_.n_ctx_train;
+        const int64_t ctx = observer_pool_tokens_ > 0 ? observer_pool_tokens_ :
+                            (cfg_.max_ctx ? cfg_.max_ctx : meta_.n_ctx_train);
         for (auto& r : ranks_) {
             RAD_TRY(rad_dev_set(r->device));
             VramFacts f{};
@@ -1783,8 +1826,13 @@ int Engine::plan() {
              * figure's own bound (core/device/hip.cpp), so the OS is not driven to reclaim and
              * kill. */
             if (dev_integrated(r->device)) {
+#ifdef _WIN32
+                const auto total = meminfo_bytes("MemTotal");
+                if (total > 0) f.host_reserve = total / 8;
+#else
                 const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGE_SIZE);
                 if (pages > 0 && page > 0) f.host_reserve = (int64_t)pages * page / 8;
+#endif
             }
             arena_plan_bytes(r->program, nullptr, &f.arena);
             f.statics = wf.statics;
@@ -1822,6 +1870,10 @@ int Engine::plan() {
                              (long long)off);
                 }
                 f.kv_ceiling = probe.ceiling(ctx);
+                if (observer_pool_tokens_ > 0) {
+                    constexpr int64_t unit = 1ll << 20;
+                    f.kv_ceiling = ((f.kv_ceiling + unit - 1) / unit + 1) * unit;
+                }
                 f.kv_fixed   = probe.fixed_bytes();
                 /* One --max-model-len sequence's pool, as the inverse of the real plan: its
                  * recurrent and conv slots stay allocated with one request active, which a
@@ -2605,7 +2657,11 @@ public:
     ~RelayoutPool() {
         finish();
         for (StagedWeight& s : items_) if (s.own) delete[] s.in;
+#ifdef _WIN32
+        if (region_) VirtualFree(region_, 0, MEM_RELEASE);
+#else
         if (region_) ::munmap(region_, (size_t)budget_);
+#endif
     }
 
     /* Inputs share one budget-sized region, reused as weights finish: fresh memory per input
@@ -2613,6 +2669,11 @@ public:
      * (larger than the budget, or fragmentation) gets its own allocation. */
     void start(int threads, int64_t budget) {
         budget_ = budget;
+#ifdef _WIN32
+        region_ = static_cast<uint8_t*>(VirtualAlloc(nullptr, (size_t)budget_,
+                                                      MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (region_) holes_[0] = budget_;
+#else
         void* p = ::mmap(nullptr, (size_t)budget_, PROT_READ | PROT_WRITE,
                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p != MAP_FAILED) {
@@ -2620,6 +2681,7 @@ public:
             ::madvise(p, (size_t)budget_, MADV_HUGEPAGE);
             holes_[0] = budget_;
         }
+#endif
         int devs = 1;
         bool any = false;
         for (const StagedWeight& w : items_)
@@ -2955,13 +3017,13 @@ private:
         struct Buf {
             uint8_t* p = nullptr;
             int64_t  n = 0;
-            ~Buf() { std::free(p); }
+            ~Buf() { platform::aligned_release(p); }
         };
         thread_local Buf b;
         if (b.n < n) {
-            std::free(b.p);
+            platform::aligned_release(b.p);
             b.n = align_up(n, kHole);
-            b.p = (uint8_t*)std::aligned_alloc((size_t)kHole, (size_t)b.n);
+            b.p = (uint8_t*)platform::aligned_allocate((size_t)kHole, (size_t)b.n);
             if (!b.p) b.n = 0;
         }
         return b.p;
@@ -3869,7 +3931,9 @@ int Engine::load_weights() {
                  * too large to be resident, so the default 128 KiB readahead would read 32 pages
                  * for a row of a few hundred bytes. MADV_RANDOM is per range, so the rest of the
                  * container keeps sequential readahead. The effect shows only with a cold cache. */
+#ifndef _WIN32
                 posix_madvise(w.ptr, (size_t)n, POSIX_MADV_RANDOM);
+#endif
                 r->mover.publish_mapped((rad_weight)i, w.ptr);
                 ++n_mapped;
                 mapped_bytes += n;
@@ -4172,7 +4236,8 @@ int Engine::size_checkpoint_store(int64_t slot, const char* what) {
                          : "prefix caching is off (--no-prefix-cache)");
         return RAD_OK;
     }
-    const int64_t ctx = cfg_.max_ctx ? cfg_.max_ctx : meta_.n_ctx_train;
+    const int64_t ctx = observer_pool_tokens_ > 0 ? observer_pool_tokens_ :
+                            (cfg_.max_ctx ? cfg_.max_ctx : meta_.n_ctx_train);
     const int64_t interval = geo_.checkpoint_interval;
     const std::unique_ptr<CheckpointPolicy> pol =
         make_checkpoint_policy(cfg_.checkpoint_policy, interval);
@@ -4290,7 +4355,13 @@ int Engine::configure_kv() {
         r->kv.set_drafter_window_snapshot(drafter_window_snap(r->program));
         RAD_TRY(r->kv.plan_groups(r->program.kv_groups, cfg_));
         if (i == 0) drafter_snap_ = r->kv.drafter_window_snapshot();
+        if (observer_pool_tokens_ > 0) r->kv.cap_paged_tokens(observer_pool_tokens_);
         const int64_t t = r->kv.paged_tokens(r->pools.kv().avail());
+        if (observer_pool_tokens_ > 0 && t < observer_pool_tokens_) {
+            RAD_ERR("bounded KV pool requires %lld resident tokens, only %lld fit",
+                    (long long)observer_pool_tokens_, (long long)t);
+            return RAD_E_NOMEM;
+        }
         /* A rank plan() re-sized for the common token count must page at least that count (same
          * plan, same bytes); anything less is a broken invariant. */
         if (rank_cfg_[i].vram_kv_mib < cfg_.vram_kv_mib && t < kv_planned_tokens_) {
@@ -4571,7 +4642,8 @@ int Engine::configure_kv() {
      * reference rather than the pool's capacity, so the comparison would be about the wrong
      * number. */
     {
-        const int64_t want = cfg_.max_ctx ? cfg_.max_ctx : meta_.n_ctx_train;
+        const int64_t want = observer_pool_tokens_ > 0 ? observer_pool_tokens_ :
+                             (cfg_.max_ctx ? cfg_.max_ctx : meta_.n_ctx_train);
         const KVManager& kv = ranks_[0]->kv;
         for (int32_t g = 0; g < kv.n_groups(); ++g) {
             const KVGroupPlan* p = kv.plan(g);
@@ -4625,6 +4697,10 @@ int Engine::start() {
     std::unique_lock<std::mutex> bringup(g_bringup_mu);
     bringup_lk_ = &bringup;
     struct Forget { std::unique_lock<std::mutex>*& p; ~Forget() { p = nullptr; } } forget{ bringup_lk_ };
+    if (observer_ && cfg_.kv_resident > 0) {
+        RAD_ERR("KVMem residency requires ordinary native KV pools; --kv-resident must be 0");
+        return RAD_E_UNSUPPORTED;
+    }
     startup_begin_ns_ = rad_mono_ns();
     std::vector<int> devs;
     std::string inventory;
@@ -4720,7 +4796,7 @@ int Engine::start() {
 
     ranks_.clear();
     for (int i = 0; i < cfg_.tp; ++i) {
-        auto r = std::make_unique<Rank>();
+        auto r = std::make_shared<Rank>();
         r->index  = i;
         r->device = devs[i];
         ranks_.push_back(std::move(r));
@@ -4820,6 +4896,10 @@ int Engine::start() {
                rows.empty() ? std::string() : "attention:\n" + rows);
     }
 
+    if (observer_) {
+        RAD_TRY(observer_->pool_token_limit(cfg_, ranks_[0]->program, &observer_pool_tokens_));
+        if (observer_pool_tokens_ < 0) return RAD_E_INVAL;
+    }
     RAD_TRY(plan());
     bringup.unlock();
     RAD_TRY(load_weights());
@@ -4841,7 +4921,9 @@ int Engine::start() {
         d.profile_ops = cfg_.profile_ops;
         bind_kv_pools(r->program, [&](int32_t g) { return r->kv.plan(g); }, &d.kv);
         d.registry    = reg_.get();
+        if (observer_) RAD_TRY(observer_->configure(cfg_, d));
         RAD_TRY(r->ctx.init(d));
+        if (observer_) RAD_TRY(observer_->bind_rank({r, &r->kv, &r->ctx}));
 
         /* The mover orders every transfer against the kernels reading its slot via an event on the
          * compute stream (Mover::record_gate), which exists only after Ctx::init. Bound even for a

@@ -5,8 +5,12 @@
 /* httplib pulls in <thread>, <sys/socket.h> and much else; only this unit includes it. */
 #include "cpp-httplib/httplib.h"
 
+#ifdef _WIN32
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#endif
 
 #include <algorithm>
 #include <atomic>

@@ -78,6 +78,7 @@ set(R3D_UNITS
   # split-KV) and the prefill leg (a 16-token query tile staged in LDS), over a bf16 or an E4M3
   # cache. The walk is shared; the tile is what a workgroup stages once and every wave consumes.
   "r3d_attn_paged_h128|"
+  "r3d_attn_paged_h256_gqa6|"
   # The sampler's spine: the row's top-R in one scan, and the stages that turn the candidate plane
   # the top-R produces into one token -- argmax, temp, top-k, the draw, and the four narrowings.
   "r3d_sample_f32|"
@@ -161,6 +162,31 @@ set(R3D_UNITS
   # symbol makes the whole plugin fail to load.
 )
 
+option(R3D_QUALIFY_QWEN_IQR "Only the audited Qwen IQR qualification kernel closure" OFF)
+if(R3D_QUALIFY_QWEN_IQR)
+  set(R3D_UNITS
+    "r3d_model_bf16|"
+    "r3d_sample_pre_f32|"
+    "r3d_sample_f32|"
+    "r3d_quant_fp8|"
+    "r3d_gemm_bf16_nt_m16|"
+    "r3d_gemm_bf16_nt_m16_wmma|"
+    "r3d_gemm_bf16_nt_m64_wmma|"
+    "r3d_attn_paged_h256_gqa6|"
+    "r3dh_gdn_kkt_solve|"
+    "r3dh_gdn_chunk_scan|"
+    "r3dh_gdn_recurrent_update|"
+    "r3d_gdn_gated_rmsnorm_h128|"
+    "r3d_gdn_gated_norm_had_quant_i8|"
+    "r3d_gdn_conv_w4_h128|"
+    "r3d_vocab_bf16|"
+    "r3d_vocab_bf16_wmma|"
+    "r3d_dflash_f32|"
+    "r3d_gemm_nt_q_w2a8|"
+    "r3d_gemm_mxfp4a8|"
+    "r3d_attn_paged_h128|"
+  )
+endif()
 set(R3D_SRC "")
 foreach(u ${R3D_UNITS})
   string(REPLACE "|" ";" parts "${u}")
@@ -186,6 +212,9 @@ endforeach()
 # reads a weight in the order it is stored (see r3d_rows.cpp). There is no fusion source because
 # no fused row exists.
 set(R3D_DECLARATION r3d_rows.cpp r3d_shapes.cpp)
+if(R3D_QUALIFY_QWEN_IQR)
+  set(R3D_DECLARATION r3d_rows_qualification.cpp r3d_shapes.cpp)
+endif()
 
 rad_add_plugin(libr3d kernels
   SOURCES     ${R3D_DECLARATION}
@@ -197,6 +226,10 @@ rad_add_plugin(libr3d kernels
 # arch, because the loader warns when a plugin claims a card the running device is not
 # (core/plugin/loader.cpp, target_covers). A library built for two archs says two.
 string(REPLACE ";" " " R3D_BUILD_TARGET "${R3D_GPU_TARGETS}")
+if(WIN32)
+  target_link_libraries(libr3d PRIVATE dxgi)
+  target_compile_definitions(libr3d PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+endif()
 target_compile_definitions(libr3d PRIVATE R3D_BUILD_TARGET="${R3D_BUILD_TARGET}")
 
 # Catalogue dump: prints every row and, on a card, calls each launch with a minimal valid input, to

@@ -2286,15 +2286,22 @@ int Processor::image(const uint8_t* bytes, size_t n, int32_t image_tokens,
         }
     }
     Frame f;
+    const auto start = vision_now_ns();
     RAD_TRY(decode_image(bytes, n, cfg_.max_source_pixels, &f, why));
     if (max_pixels > 0 && (int64_t)f.w * f.h > max_pixels) {
         Frame capped;
         cap_area(f, max_pixels, &capped);
         f = std::move(capped);
     }
-    if (cfg_.family == Family::Gemma4)
-        return image_gemma4(f, image_tokens ? image_tokens : cfg_.image_soft_tokens, out, why);
-    return image_from(f, out, why, mode);
+    const auto decoded = vision_now_ns();
+    const int rc = cfg_.family == Family::Gemma4
+        ? image_gemma4(f, image_tokens ? image_tokens : cfg_.image_soft_tokens, out, why)
+        : image_from(f, out, why, mode);
+    if (rc >= 0) {
+        (*out)->stats->decode_ns = decoded-start;
+        (*out)->stats->preprocess_ns = vision_now_ns()-decoded;
+    }
+    return rc;
 }
 
 namespace {

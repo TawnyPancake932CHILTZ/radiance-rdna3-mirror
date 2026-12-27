@@ -125,28 +125,28 @@ __global__ __launch_bounds__(THR) void r4d_ar_ln_had_quant_i8_kernel(
     int4* peer_base, const int4* my_base,
     unsigned int* peer_flags, unsigned int* my_flags, unsigned int* seq_ctrs,
     int M, int K, int slot_stride16, int drain, int acq,
-    float eps, float wadd, float rnorm, unsigned int nbw, long stage) {
+    float eps, float wadd, float rnorm, unsigned int nbw, int64_t stage) {
   constexpr int VPL = HAD / 32, NW = THR / 32;
   constexpr int MAXB = R4D_ARN_MAXVALS / VPL;
   extern __shared__ float lds[];
   // One staging slice per owned row on the compressed wire (the exact wire needs one, since the
   // norm reads rows from memory). The compressed wire must reduce first; staging all rows makes
   // the reduce one pass over the block's chunks behind one barrier instead of one per row.
-  const int r0_ = (int)(((long)blockIdx.x * M) / gridDim.x);
-  const int nrows = (int)(((long)(blockIdx.x + 1) * M) / gridDim.x) - r0_;
+  const int r0_ = (int)(((int64_t)blockIdx.x * M) / gridDim.x);
+  const int nrows = (int)(((int64_t)(blockIdx.x + 1) * M) / gridDim.x) - r0_;
   float* red = lds + (size_t)(WIRE ? nrows : 1) * K;
   const int b = blockIdx.x, nb = gridDim.x, tid = threadIdx.x;
   const int lane = tid & 31, wave = tid >> 5;
   const int nblk = K / HAD;
   // Contiguous row range. Integer arithmetic only, so both ranks land on the same split.
-  const int r0 = (int)(((long)b * M) / nb), r1 = (int)(((long)(b + 1) * M) / nb);
+  const int r0 = (int)(((int64_t)b * M) / nb), r1 = (int)(((int64_t)(b + 1) * M) / nb);
 
   __shared__ unsigned int s_seq, s_slot;
   r4d_ar_seq_take(seq_ctrs, nbw, s_seq, s_slot);   // device-resident, replay-safe
   const unsigned int sq = s_seq;
   int4* ps = peer_base + (size_t)s_slot * slot_stride16;
   const int4* ms = my_base + (size_t)s_slot * slot_stride16;
-  const long md = r4d_archk_md(stage, my_base);   // the host mailbox's VRAM mirror (r4d_ar_seq.h)
+  const int64_t md = r4d_archk_md(stage, my_base);   // the host mailbox's VRAM mirror (r4d_ar_seq.h)
 
   // WIRE == 6 only. The slot is split as in the standalone compressed all-reduce: packed symbols
   // from the base, bf16 group scales from halfway. Chunk indices are global over the [M, K]
@@ -191,7 +191,7 @@ __global__ __launch_bounds__(THR) void r4d_ar_ln_had_quant_i8_kernel(
 #pragma unroll
       for (int t = 0; t < ARN_ITERS; ++t) {
         const int gl = t * ARN_GPW + gw;                 // group within the chunk
-        const long off = (long)(c * ARN_CG + gl) * ARN_GROUP + (long)lig * ARN_EPL;
+        const int64_t off = (int64_t)(c * ARN_CG + gl) * ARN_GROUP + (int64_t)lig * ARN_EPL;
         float v[ARN_EPL];
 #pragma unroll
         for (int i = 0; i < ARN_EPL; ++i) v[i] = __bfloat162float(X[off + i]);
@@ -346,8 +346,8 @@ __global__ __launch_bounds__(THR) void r4d_ar_ln_had_quant_i8_kernel(
                + (float)((int)(lsy & ARN_MASK) + ARN_QMIN) * lsc;
         }
         arn_wht(v, lig);
-        const int e0 = (int)((long)(c * ARN_CG + gl) * ARN_GROUP + (long)lig * ARN_EPL
-                             - (long)r0 * K);
+        const int e0 = (int)((int64_t)(c * ARN_CG + gl) * ARN_GROUP + (int64_t)lig * ARN_EPL
+                             - (int64_t)r0 * K);
         // Rounded to bf16, as the unfused compressed all-reduce stores its sum and the norm reads
         // it back, so this matches the pair exactly.
 #pragma unroll
@@ -476,16 +476,16 @@ int r4d_ar_ln_blocks_min(int M, int K, int had, int nthreads, int wire) {
   const size_t fixed = ar_ln_lds_bytes(0, K, thr, wire);
   const size_t row = ar_ln_lds_bytes(1, K, thr, wire) - fixed;
   if (fixed + row > kArnLdsCap) return -1;
-  const long fit = (long)((kArnLdsCap - fixed) / row);
-  return (int)(((long)M + fit - 1) / fit);
+  const int64_t fit = (int64_t)((kArnLdsCap - fixed) / row);
+  return (int)(((int64_t)M + fit - 1) / fit);
 }
 
-void r4d_ar_ln_had_quant_i8(long peer_scratch, long my_scratch, long peer_flags, long my_flags,
-                            long seq_ctrs, long slot_stride16,
-                            long x, long residual, long wgain, long out_bf16, long q, long s,
+void r4d_ar_ln_had_quant_i8(int64_t peer_scratch, int64_t my_scratch, int64_t peer_flags, int64_t my_flags,
+                            int64_t seq_ctrs, int64_t slot_stride16,
+                            int64_t x, int64_t residual, int64_t wgain, int64_t out_bf16, int64_t q, int64_t s,
                             int M, int K, int had, float eps, float wadd,
-                            long stream, int nblocks, int nthreads, int drain, int acq, int wire,
-                            long stage) {
+                            int64_t stream, int nblocks, int nthreads, int drain, int acq, int wire,
+                            int64_t stage) {
   if (K % 16) throw std::runtime_error("r4d ar_ln_had_quant_i8: K must be a multiple of 16");
   if (M < 1) throw std::runtime_error("r4d ar_ln_had_quant_i8: M must be positive");
   if (had < 2 || (had & (had - 1))) throw std::runtime_error(

@@ -15,6 +15,7 @@
 #include <cstring>
 
 namespace {
+constexpr double kLtxPi = 3.14159265358979323846;
 
 constexpr int kT = 256;
 
@@ -55,7 +56,7 @@ __global__ __launch_bounds__(kT) void rope_split_kernel(
                 const double st = 1.0 / (double)(steps - 1);
                 l = k < steps / 2 ? st * (double)k : 1.0 - st * (double)(steps - 1 - k);
             }
-            freq[threadIdx.x] = (float)(pow(theta, l) * M_PI / 2.0);
+            freq[threadIdx.x] = (float)(pow(theta, l) * kLtxPi / 2.0);
         }
     }
     __syncthreads();
@@ -1043,8 +1044,8 @@ extern "C" int r4d_rad_bwe_up(const RadArgs* a, RadStream s) {
     for (long long n = 0; n < K; ++n) {
         const float u = ((float)n / (float)r - (float)w) * 0.99f;
         const float uc = std::min(std::max(u, -6.0f), 6.0f);
-        const float cw = std::cos(uc * (float)M_PI / 6.0f / 2.0f);
-        const float pu = (float)M_PI * u;
+        const float cw = std::cos(uc * (float)kLtxPi / 6.0f / 2.0f);
+        const float pu = (float)kLtxPi * u;
         const float sinc = u == 0.0f ? 1.0f : std::sin(pu) / pu;
         const float v = sinc * (cw * cw) * 0.99f / (float)r;
         f.f[n] = is_bf16(x) ? rad_bf16_to_f32(rad_f32_to_bf16(v)) : v;

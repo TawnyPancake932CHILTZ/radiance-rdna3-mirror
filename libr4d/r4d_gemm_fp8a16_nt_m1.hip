@@ -723,9 +723,9 @@ __global__ __launch_bounds__(kDenseThreads) R4D_WAVES(lm_waves(MT, FKB)) void r4
 //
 // M is a template argument with every value 1..8 instantiated, so e.g. M = 3 does not pay for a
 // padded fourth row.
-extern "C" int r4d_gemm_fp8a16_nt_mt(long a, long wq, long ws, long c,
+extern "C" int r4d_gemm_fp8a16_nt_mt(int64_t a, int64_t wq, int64_t ws, int64_t c,
                                      int M, int K, int N, int a_ld, int c_ld,
-                                     int w_ld, int sw_ld, long stream) {
+                                     int w_ld, int sw_ld, int64_t stream) {
     if (!a || !wq || !ws || !c) return -1;
     if (M <= 0 || K <= 0 || N <= 0) return -2;
     if (M > (int)kMaxMt) return -3;
@@ -788,26 +788,26 @@ extern "C" int r4d_gemm_fp8a16_nt_mt(long a, long wq, long ws, long c,
 // to another kernel (e.g. the bf16 projection) would misread the E4M3 codes.
 // core/build/rad_builder.cpp refuses such a split at declare time.
 template <bool I8, uint32_t TB = 0>
-static int logits_gemm_8(long a, long wq, long c, int M, int K, int N, int a_ld, int c_ld,
-                         int w_ld, long stream, bool chain = false);
+static int logits_gemm_8(int64_t a, int64_t wq, int64_t c, int M, int K, int N, int a_ld, int c_ld,
+                         int w_ld, int64_t stream, bool chain = false);
 
-extern "C" int r4d_logits_gemm_fp8(long a, long wq, long c, int M, int K, int N,
-                                   int a_ld, int c_ld, int w_ld, long stream) {
+extern "C" int r4d_logits_gemm_fp8(int64_t a, int64_t wq, int64_t c, int M, int K, int N,
+                                   int a_ld, int c_ld, int w_ld, int64_t stream) {
     return logits_gemm_8<false>(a, wq, c, M, K, N, a_ld, c_ld, w_ld, stream);
 }
 
 // The int8 head: the same stored row (codes, bf16 scales in the tail, pad) with i8 codes and each
 // row's own scale per 128 columns, where the E4M3 head repeats its block's.
-extern "C" int r4d_logits_gemm_i8(long a, long wq, long c, int M, int K, int N,
-                                  int a_ld, int c_ld, int w_ld, long stream) {
+extern "C" int r4d_logits_gemm_i8(int64_t a, int64_t wq, int64_t c, int M, int K, int N,
+                                  int a_ld, int c_ld, int w_ld, int64_t stream) {
     return logits_gemm_8<true>(a, wq, c, M, K, N, a_ld, c_ld, w_ld, stream);
 }
 
 /* `chain`: the WMMA pass's chained form (the plugin entry, where the row resolved with `chain`);
  * the matvec below three rows stays plain. */
 template <bool I8, uint32_t TB>
-static int logits_gemm_8(long a, long wq, long c, int M, int K, int N, int a_ld, int c_ld,
-                         int w_ld, long stream, bool chain) {
+static int logits_gemm_8(int64_t a, int64_t wq, int64_t c, int M, int K, int N, int a_ld, int c_ld,
+                         int w_ld, int64_t stream, bool chain) {
     if (!a || !wq || !c) return -1;
     if (M <= 0 || K <= 0 || N <= 0) return -2;
     if (K % (int)kBlock) return -4;
@@ -898,9 +898,9 @@ static int logits_gemm_8(long a, long wq, long c, int M, int K, int N, int a_ld,
 // No LDS staging: with uint4 loads, 16 lanes would hit the same bank, and `a` stays in L1 anyway.
 //
 // Returns 0, or a negative code for a shape it does not serve.
-extern "C" int r4d_gemm_fp8a16_nt_m1(long a, long wq, long ws, long c,
+extern "C" int r4d_gemm_fp8a16_nt_m1(int64_t a, int64_t wq, int64_t ws, int64_t c,
                                      int M, int K, int N, int w_ld, int sw_ld, int rb,
-                                     long stream) {
+                                     int64_t stream) {
     if (!a || !wq || !ws || !c) return -1;
     if (M <= 0 || K <= 0 || N <= 0) return -2;
     if (M > 1) return -3;
@@ -977,7 +977,7 @@ static int rad_logits_gemm_8(const RadArgs* a, RadStream s, bool i8) {
     const bool ch = r4d_geti_or(a, "chain", 0) != 0 && M <= 64;
     return (i8 ? logits_gemm_8<true> : logits_gemm_8<false>)(
                r4d_addr(x), r4d_addr(w), r4d_addr(y), (int)M, (int)n_embd, (int)n_vocab,
-               (int)x_ld, (int)y_ld, (int)stride, (long)(uintptr_t)s, ch) == 0 ? RAD_OK : RAD_E_DEVICE;
+               (int)x_ld, (int)y_ld, (int)stride, (int64_t)(uintptr_t)s, ch) == 0 ? RAD_OK : RAD_E_DEVICE;
 }
 
 /* The int8 head: the same operands and stored row, i8 codes (r4d_rad_layout_i8_logits). */
@@ -1010,12 +1010,12 @@ extern "C" int r4d_rad_logits_gemm_iqr(const RadArgs* a, RadStream s) {
     if (M <= 0 || My < M) return R4D_NO(RAD_E_SHAPE);
     if (!r4d_aligned(x->data, 16) || !r4d_aligned(w->data, 256)) return R4D_NO(RAD_E_ALIGN);
     const bool ch = r4d_geti_or(a, "chain", 0) != 0 && M <= 64;
-    int (*go)(long, long, long, int, int, int, int, int, int, long, bool) =
+    int (*go)(int64_t, int64_t, int64_t, int, int, int, int, int, int, int64_t, bool) =
         f.bits == 2u ? logits_gemm_8<true, 2> : f.bits == 3u ? logits_gemm_8<true, 3>
       : f.bits == 4u ? logits_gemm_8<true, 4> : f.bits == 5u ? logits_gemm_8<true, 5>
                      : logits_gemm_8<true, 6>;
     return go(r4d_addr(x), r4d_addr(w), r4d_addr(y), (int)M, (int)n_embd, (int)n_vocab, (int)x_ld,
-              (int)y_ld, (int)stride, (long)(uintptr_t)s, ch) == 0 ? RAD_OK : RAD_E_DEVICE;
+              (int)y_ld, (int)stride, (int64_t)(uintptr_t)s, ch) == 0 ? RAD_OK : RAD_E_DEVICE;
 }
 
 // ============================================================== the plugin ABI entry points

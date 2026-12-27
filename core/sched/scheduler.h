@@ -20,9 +20,7 @@
 
 #include <chrono>
 #include <condition_variable>
-#ifdef RAD_ENABLE_KV_ROLLBACK_TEST_HOOK
 #include <functional>
-#endif
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -42,6 +40,7 @@ struct SchedReq {
      * returned with the sequence's KV (free_kv, preempt_back). */
     int32_t  card = -1;
     bool     running = false;
+    bool     observer_hold = false;
 
     /* Wall clock, for the live request table; `arrival` is a counter and cannot measure time. */
     int64_t  arrived_us = 0;
@@ -72,6 +71,7 @@ struct SchedReq {
      * (hit_holes_draft_); drafting then waits until the window has slid past it. */
     int64_t  draft_lo = 0;
     int64_t  draft_hi = 0;
+    uint64_t draft_epoch = 0;
 
     /* Clears all drafter state for the sequence in this slot, on admission and on preemption.
      * Slots are recycled, so anything not reset here leaks into an unrelated sequence: a stale
@@ -85,6 +85,7 @@ struct SchedReq {
         draft_filled = 0;
         draft_lo     = 0;
         draft_hi     = 0;
+        draft_epoch  = 0;
     }
 
     /* The adaptive draft window's estimate (--draft-window adaptive, draft.h). Not reset by
@@ -211,6 +212,17 @@ public:
     /* Frees blocks immediately rather than at completion (spec §14); otherwise the pool shrinks
      * under exactly the load that cancels. */
     int      cancel(uint64_t id);
+    // Startup-only observer policy; ordinary native scheduling is unchanged.
+    void set_serial_prefill(bool value) { serial_prefill_=value; }
+    // A controller that retires pages between steps separates physical residency
+    // from logical context. Only its declared pool contract enables this.
+    void set_bounded_residency(bool value) { bounded_residency_=value; }
+    int fail_capacity(uint64_t id);
+    int fail_observer(uint64_t id,int status);
+    int reject_unsampled(uint64_t id,int status=RAD_E_FULL);
+    int defer_resume(uint64_t id);
+    using RequestObserver=std::function<void(const Request&,int64_t,int64_t)>;
+    void set_request_observer(RequestObserver fn) { request_observer_=std::move(fn); }
     Request* find(uint64_t id);
     /* Fail every request prefilling in the step just committed, with `why` for the client: a streamed
      * group's resolve latched overflow, so their selection tables no longer address the pool
@@ -242,6 +254,14 @@ public:
     template <class Fn> auto locked(Fn&& fn) {
         std::lock_guard<std::mutex> lk(mu_);
         return fn();
+    }
+    // Publish observer ownership before releasing the same lock that guards
+    // its device operations. Cancellation/reap cannot enter between these two.
+    template<class Fn,class Holds> int observing(Fn&& fn,Holds&& holds) {
+        std::lock_guard<std::mutex> lk(mu_);
+        const int status=fn();
+        for(auto& up:reqs_)if(up && up->req)up->observer_hold=holds(up->req->id);
+        return status;
     }
     /* The same lock, held for the rest of the caller's scope. */
     [[nodiscard]] std::unique_lock<std::mutex> hold() { return std::unique_lock<std::mutex>(mu_); }
@@ -303,6 +323,7 @@ public:
      * A request carrying media is admitted only once every item is encoded; until then it keeps
      * its queue position and later requests are admitted around it. The engine takes the items
      * (take_encodes) and encodes them between steps, which keeps the encoder off the step path. */
+    bool media_needed(const mm::Item* item) const;
     bool     encodes_pending() const;
     void     take_encodes(std::vector<std::shared_ptr<mm::Item>>* out);
     /* An encoder pass over whole segments; see BatchBuilder::build_encoder. */
@@ -369,7 +390,10 @@ public:
     /* Fold the step's outcome back in: append tokens, roll back rejected speculation, retire
      * finished requests, feed the draft controller, and fill `r`'s report counts
      * (n_prefill_done, n_finished). */
-    int             commit(StepResult& r);
+    using FinishObserver = std::function<int(const StepEntry&, const Request&)>;
+    int commit(StepResult& r, const FinishObserver& finish = {});
+    int finish_probe(uint64_t seq, int64_t replay_from);
+    int finish_resume(uint64_t seq, int64_t cached_frontier, const std::string& refusal);
     /* Ends the step for timing; call once per loop iteration that ran a step, after the drafter,
      * so the draft rounds are charged to the step (see the definition). Without it the counters
      * stay correct but there is no timing. */
@@ -605,6 +629,8 @@ private:
 
     /* Where this sequence's block-drafter cache begins; block_begin's guard reads it and
      * block_end records it. */
+    bool sync_draft_window(SchedReq& s);
+
     int64_t draft_floor(const SchedReq& s, int64_t ctx_len) const {
         if (s.draft_hi != 0 || s.draft_lo != 0) return s.draft_lo;
         return hit_holes_draft_ ? ctx_len : 0;
@@ -820,6 +846,10 @@ private:
     std::vector<CommittedSeq> committed_;
     /* The single-sequence decode floor (rad::DecodeFloor), fed by step_finished. */
     DecodeFloor decode_floor_;
+    bool    serial_prefill_ = false, next_prefill_ = true;
+    bool    bounded_residency_ = false;
+    RequestObserver request_observer_;
+    void observe_request(const SchedReq&);
 
     /* arrival; mu_ held */
     int  add_locked(std::unique_ptr<Request> r);

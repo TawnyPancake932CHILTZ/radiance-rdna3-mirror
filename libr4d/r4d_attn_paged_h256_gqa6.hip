@@ -121,7 +121,7 @@ static int prefill_combine(const R4DArgs* a, int splits, hipStream_t s) {
 }
 
 // Split law: r4d_decode_splits (r4d_attn_decode_h256_gqa6.hip).
-extern "C" long r4d_attn_decode_h256_gqa6_scratch_bytes(const R4DArgs* a) {
+extern "C" int64_t r4d_attn_decode_h256_gqa6_scratch_bytes(const R4DArgs* a) {
     return r4d_decode_scratch(a, r4d_decode_splits(a, D_TILE), D_OPT);
 }
 
@@ -235,8 +235,12 @@ extern "C" int r4d_rad_attn_prefill_h256_bf16(const RadArgs* a, RadStream s) {
 // which: 0 = h256/gqa6, 1 = h128/gqa4, 2 = h256/gqa2 (Gemma 4 windowed).
 static int64_t decode_scratch_bytes_of(const R4DArgs* r, int which) {
     if (which == 1) return (int64_t)r4d_attn_decode_h128_gqa4_scratch_bytes(r);
+#if defined(R4D_PROFILE_QWEN35_DENSE_TP1)
+    if (which != 0) return RAD_E_UNSUPPORTED;
+#else
     if (which == 2) return (int64_t)r4d_attn_decode_h256_gqa2_scratch_bytes(r);
     if (which == 3) return (int64_t)r4d_attn_decode_h128_gqa2w_scratch_bytes(r);
+#endif
     return (int64_t)r4d_attn_decode_h256_gqa6_scratch_bytes(r);
 }
 
@@ -300,7 +304,7 @@ static int decode_common(const RadArgs* a, R4DArgs* r, int head_dim, int which, 
     int rc = fill_paged_row(a, r, head_dim, row > 0 ? row : 2LL * head_dim, q_pitched);
     if (rc != RAD_OK) return rc;
     /* a QLD instance reads q_ld whatever q is: dense is the pitch q_heads * head_dim */
-    if (q_pitched && r->q_ld == 0) r->q_ld = (long)r->q_heads * head_dim;
+    if (q_pitched && r->q_ld == 0) r->q_ld = (int64_t)r->q_heads * head_dim;
     /* each cache head serves `rep` query groups: the kernel's grid and its gqa check count groups */
     r->kv_heads *= rep;
     r->kv_rep = rep;
@@ -359,6 +363,7 @@ extern "C" int r4d_rad_attn_decode_h128_i8(const RadArgs* a, RadStream s) {
     return r4d_attn_decode_h128_gqa4_i8kv(&r, (hipStream_t)s);
 }
 
+#if !defined(R4D_PROFILE_QWEN35_DENSE_TP1)
 /* Gemma 4 dense sliding window (head_dim 256, gqa 2, window 1024) decode; its prefill entry points
  * are in r4d_attn_paged_h256_gqa2.hip. No check_dims_once: this is not the geometry that reports
  * dims. */
@@ -452,6 +457,8 @@ extern "C" int r4d_rad_attn_qrow_tree_decode_h256_gqa2_bf16(const RadArgs* a, Ra
     if (rc != RAD_OK) return rc;
     return r4d_attn_decode_h256_gqa2_qld_tree_bf16kv(&r, (hipStream_t)s);
 }
+
+#endif
 
 /* Head_dim 128 at 8 queries per kv head, any window, causal or not, q_len up to 16, under
  * attn_paged_qrow: the gqa-4 kernel with each kv head mapped onto two query groups

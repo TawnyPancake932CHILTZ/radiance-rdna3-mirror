@@ -1,3 +1,4 @@
+#include "platform/aligned.h"
 /* paging.cpp -- parking an engine's memory in chunks (device.h, "parking"; docs/MULTIMODEL.md §7).
  *
  * An engine's large device allocation is one reserved address range mapped in kChunk pieces, each
@@ -41,7 +42,14 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#ifdef _WIN32
+#include <process.h>
+#include <io.h>
+#define getpid _getpid
+#define unlink _unlink
+#else
 #include <unistd.h>
+#endif
 #include <vector>
 
 namespace rad {
@@ -265,20 +273,20 @@ void release_all(const std::vector<Gone>& g) {
     }
 }
 
-int container_fd(int fid);
+DirectFile* container_file(int fid);
 
 /* One aligned read covering every piece (all of one container, within kScratch), copied out. */
 int fill_expected_part(const std::vector<Piece>& g, uint8_t* out, uint8_t* scr) {
     constexpr int64_t A = DirectFile::alignment();
-    const int fd = container_fd(g.front().fid);
-    if (fd < 0) return RAD_E_IO;
+    DirectFile* file = container_file(g.front().fid);
+    if (!file) return RAD_E_IO;
     const int64_t lo = g.front().f0 / A * A;
     int64_t hi = 0;
     for (const Piece& q : g) hi = std::max(hi, q.f0 + q.n);
     const int64_t want = align_up(hi, A) - lo;
     int64_t got = 0;
     while (got < want) {
-        const ssize_t r = ::pread(fd, scr + got, (size_t)(want - got), (off_t)(lo + got));
+        const int64_t r = file->read_some_at(scr + got, lo + got, want - got);
         if (r < 0) {
             if (errno == EINTR) continue;
             return RAD_E_IO;
@@ -325,30 +333,29 @@ void* scratch_take(int64_t n) {
         auto& v = g_scr_free[n];
         if (!v.empty()) { void* p = v.back(); v.pop_back(); return p; }
     }
-    void* p = nullptr;
-    return posix_memalign(&p, (size_t)DirectFile::alignment(), (size_t)n) == 0 ? p : nullptr;
+    return platform::aligned_allocate((size_t)DirectFile::alignment(), (size_t)n);
 }
 void scratch_give(void* p, int64_t n) {
     if (!p) return;
     std::lock_guard<std::mutex> lk(g_scr_mu);
     auto& v = g_scr_free[n];
     if (v.size() < 8) v.push_back(p);
-    else std::free(p);
+    else platform::aligned_release(p);
 }
 
-int container_fd(int fid) {
+DirectFile* container_file(int fid) {
     std::lock_guard<std::mutex> lk(g_mu);
-    if (fid < 0 || (size_t)fid >= g_files.size()) return -1;
+    if (fid < 0 || (size_t)fid >= g_files.size()) return nullptr;
     if (g_dio.size() < g_files.size()) g_dio.resize(g_files.size());
     auto& f = g_dio[(size_t)fid];
     if (!f) {
         f = std::make_unique<DirectFile>();
         if (f->open(g_files[(size_t)fid].c_str(), RAD_DIO_READ | RAD_DIO_ALLOW_BUFFERED) < 0) {
             f.reset();
-            return -1;
+            return nullptr;
         }
     }
-    return f->fd();
+    return f.get();
 }
 
 /* Fills out[0, n) with what the pieces say the chunk holds: their container bytes, zero elsewhere.

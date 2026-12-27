@@ -29,7 +29,7 @@ template <int HAD, int THR>
 __global__ __launch_bounds__(THR) void r4d_gdn_gated_norm_had_quant_i8_kernel(
     const __hip_bfloat16* __restrict__ X, const __hip_bfloat16* __restrict__ Z,
     const float* __restrict__ Wg, signed char* __restrict__ Q, float* __restrict__ S,
-    int K, long xrow, long zrow, int zgrp, int zblk, float eps, float rnorm) {
+    int K, int64_t xrow, int64_t zrow, int zgrp, int zblk, float eps, float rnorm) {
   constexpr int VPL = HAD / 32, NW = THR / 32;
   constexpr int LPH = R4D_GNHQ_HEAD / VPL;          // lanes spanned by one head
   extern __shared__ float lds[];
@@ -127,7 +127,7 @@ extern "C" int r4d_rad_gdn_gated_norm_hq_i8(const RadArgs* args, RadStream strea
   const size_t shmem = (size_t)K * sizeof(float) + (thr / 32) * sizeof(float);
   if (shmem > 65536) return R4D_NO(RAD_E_SCRATCH);
   const float rn = 1.f / sqrtf((float)had);
-  const long xr = (long)(xrow ? xrow : K), zr = (long)(zrow ? zrow : K);
+  const int64_t xr = (int64_t)(xrow ? xrow : K), zr = (int64_t)(zrow ? zrow : K);
 #define R4D_GNHQ_LAUNCH(H, T) hipLaunchKernelGGL((r4d_gdn_gated_norm_had_quant_i8_kernel<H, T>), \
     dim3((int)M), dim3(T), shmem, (hipStream_t)stream, (const __hip_bfloat16*)r4d_p(x), \
     (const __hip_bfloat16*)r4d_p(z), (const float*)r4d_p(w), (signed char*)r4d_wp(q), \

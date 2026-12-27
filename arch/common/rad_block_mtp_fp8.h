@@ -92,6 +92,7 @@
 #include "rad_block_attn_gated_fp8.h"
 #include "rad_block_mlp_fp8.h"
 #include "rad_block_vit.h"
+#include "rad_mxfp4_logits.h"
 
 namespace rad {
 namespace arch {
@@ -161,6 +162,7 @@ struct MtpBlockFP8 {
     int64_t    off_e = 0, off_h = 0;   /* the two halves' column offsets inside `c` */
     rad_weight w_tok = 0, w_lm = 0, w_fc = 0, w_norm = 0, w_pre_h = 0, w_pre_e = 0;
     rad_weight w_dh = 0, w_dhs = 0;    /* the 2-bit lm_head and its (scale, zero) plane */
+    Mxfp4Logits mx_logits{};
     bool       q2 = false;             /* is the draft round reading it? */
     AttnGatedFP8 attn{};
     Ffn          mlp{};
@@ -175,7 +177,7 @@ struct MtpBlockFP8 {
 
     int  declare(RadBuilder* b, Names& nm, const Geom& geom, int l, rad_kvgroup kv,
                  int64_t rotary_dim, rad_weight tok_embd, rad_weight lm_head, float out_wadd,
-                 const Wire& wire, const Src& src);
+                 const Wire& wire, const Src& src, const DenseFP8* mx_head = nullptr);
     void step(RadCtx* c, const RadBatch* batch) const;
 };
 
@@ -183,10 +185,13 @@ template <class Ffn>
 inline int MtpBlockFP8<Ffn>::declare(RadBuilder* b, Names& nm, const Geom& geom, int l,
                                      rad_kvgroup kv, int64_t rotary_dim, rad_weight tok_embd,
                                      rad_weight lm_head, float out_wadd, const Wire& wire,
-                                     const Src& src) {
+                                     const Src& src, const DenseFP8* mx_head) {
     g = geom; w = wire; layer = l; w_tok = tok_embd; w_lm = lm_head;
     rows = g.max_tok;
-    if (rows <= 0 || !w_tok || !w_lm) return RAD_E_INVAL;
+    /* A dedicated U2 draft projection does not need a shared target head.
+     * Vocabulary-weighted targets intentionally have no single w_lm handle. */
+    q2 = src.lm && w.dq && w.ds && w.dsum && w.dlog && w.didx && w.dval;
+    if (rows <= 0 || !w_tok || (!w_lm && !q2)) return RAD_E_INVAL;
 
     /* The normed embedding first, then the normed hidden state (see the header). */
     off_e = 0;
@@ -278,9 +283,12 @@ inline int MtpBlockFP8<Ffn>::declare(RadBuilder* b, Names& nm, const Geom& geom,
                      RAD_WEIGHTS(w_norm)),
                  {w.x}, {w.hout});
 
-    /* The trunk's lm_head over the head's hidden state, banded at the logits buffer's extent: it
-     * runs over one row per drafting sequence. */
-    op_logits = rw(b, RAD_OP(b, "logits_gemm",
+    /* The trunk's lm_head, over the head's hidden state. Banded at the logits buffer's own extent
+     * rather than at `rows`: it runs over one row a drafting sequence. */
+    if (mx_head) {
+        RAD_ARCH_TRY(mx_logits.declare(b, nm, g, "mtp_mx_logits", *mx_head, w.hout, w.logits));
+        op_logits = mx_logits.cast;
+    } else if (w_lm) op_logits = rw(b, RAD_OP(b, "logits_gemm",
                       RAD_PARAMS(RAD_RANGE("M", 1, g.max_logit_rows),
                                  RAD_INT("n_vocab", g.n_vocab),
                                  RAD_INT("n_embd", g.n_embd), RAD_STR("dtype", g.dtype)),
@@ -306,7 +314,6 @@ inline int MtpBlockFP8<Ffn>::declare(RadBuilder* b, Names& nm, const Geom& geom,
     enum { MTP_W2_GROUP = 128 };      /* libr4d's R4D_GEMM_W2A8_GROUP, and the layout's g128 tag */
     /* The plugin declares the working set only when mtp_draft_head_q2 found a 2-bit head (and
      * declared its name map). */
-    q2 = src.lm && w.dq && w.ds && w.dsum && w.dlog && w.didx && w.dval;
     if (q2) {
         /* Replicated over the whole vocabulary. Without the sampler's cross-rank merge, a sharded
          * plane would let each rank propose only its own vocabulary slice. Replication costs 341
@@ -413,6 +420,8 @@ inline void MtpBlockFP8<Ffn>::step(RadCtx* c, const RadBatch* batch) const {
                     brows(w.dlog, L), RAD_B(w.dsum), RAD_NONE);
         RAD_ISSUE_N(c, op_dtopk, L, brows(w.dlog, L), brows(w.didx, L), brows(w.dval, L),
                     RAD_NONE);   /* the `pairs` slot, absent: operands are positional */
+    } else if (mx_logits.enabled) {
+        mx_logits.step(c, L);
     } else {
         RAD_ISSUE_N(c, op_logits, L, brows(w.hout, L), RAD_W(w_lm), brows(w.logits, L));
     }

@@ -154,7 +154,7 @@ void r4d_attn_ps_kernel(const uint16_t* __restrict__ gq, const uint16_t* __restr
     float qs = mul;
     {
         const int qrow = live ? qpos : slen - 1;
-        const uint16_t* qp = gq + (long)(s0 + qrow) * q_ld + (long)hq * HD;
+        const uint16_t* qp = gq + (int64_t)(s0 + qrow) * q_ld + (int64_t)hq * HD;
         if constexpr (I8) {
             uint4 qu[NKS];
             float am = 0.0f;
@@ -191,20 +191,20 @@ void r4d_attn_ps_kernel(const uint16_t* __restrict__ gq, const uint16_t* __restr
     for (int t = 0; t < NKS; ++t) acc[t] = (v8f){0, 0, 0, 0, 0, 0, 0, 0};
 
     const int vj = tid & 7, lgi = tid >> 3;
-    const uint16_t* kbase = gk + (long)kvh * HD;
-    const uint16_t* vbase = gv + (long)kvh * HD;
-    const int* btrow = bt ? bt + (long)seq * bt_pitch : nullptr;
+    const uint16_t* kbase = gk + (int64_t)kvh * HD;
+    const uint16_t* vbase = gv + (int64_t)kvh * HD;
+    const int* btrow = bt ? bt + (int64_t)seq * bt_pitch : nullptr;
 
     // The K row of key `kk` of the current source; its V row is `vrow`.
     auto krow = [&](bool pre, int kk) -> const uint16_t* {
-        if (!pre) return kbase + (long)(ks0 + kk) * k_ld;
+        if (!pre) return kbase + (int64_t)(ks0 + kk) * k_ld;
         const int blk = btrow[kk / BS];
-        return kvc + ((long)(blk * kv_heads + kvh) * BS + (kk % BS)) * (2 * HD);
+        return kvc + ((int64_t)(blk * kv_heads + kvh) * BS + (kk % BS)) * (2 * HD);
     };
     auto vrow = [&](bool pre, int kk) -> const uint16_t* {
-        if (!pre) return vbase + (long)(ks0 + kk) * v_ld;
+        if (!pre) return vbase + (int64_t)(ks0 + kk) * v_ld;
         const int blk = btrow[kk / BS];
-        return kvc + ((long)(blk * kv_heads + kvh) * BS + (kk % BS)) * (2 * HD) + HD;
+        return kvc + ((int64_t)(blk * kv_heads + kvh) * BS + (kk % BS)) * (2 * HD) + HD;
     };
 
     const int ntp = (P + TILE - 1) / TILE, nts = (ke + TILE - 1) / TILE;
@@ -226,12 +226,12 @@ void r4d_attn_ps_kernel(const uint16_t* __restrict__ gq, const uint16_t* __restr
                 if ((TILE * K8G) % NTHR == 0 || i < TILE * K8G) {
                     const int key = i / K8G, gg = i % K8G;
                     const int kk = (k0 + key < klim) ? k0 + key : klim - 1;
-                    kr[p] = *(const uint4*)(gk8 + (long)(ks0 + kk) * k8_ld + (long)kvh * HD + gg * 16);
+                    kr[p] = *(const uint4*)(gk8 + (int64_t)(ks0 + kk) * k8_ld + (int64_t)kvh * HD + gg * 16);
                 }
             }
             if (tid < TILE) {
                 const int kk = (k0 + tid < klim) ? k0 + tid : klim - 1;
-                ksr = gks[(long)(ks0 + kk) * ks_ld + kvh];
+                ksr = gks[(int64_t)(ks0 + kk) * ks_ld + kvh];
             }
         } else {
             #pragma unroll
@@ -247,7 +247,7 @@ void r4d_attn_ps_kernel(const uint16_t* __restrict__ gq, const uint16_t* __restr
         if constexpr (PV8) {
             const int kk0 = k0 + (lgi / DG8) * 8 + vj;
             const int kk = (kk0 < klim) ? kk0 : klim - 1;
-            const uint8_t* v8 = (const uint8_t*)gv + (long)(ks0 + kk) * v_ld + (long)kvh * HD;
+            const uint8_t* v8 = (const uint8_t*)gv + (int64_t)(ks0 + kk) * v_ld + (int64_t)kvh * HD;
             vr[0] = __builtin_bit_cast(uint4, load_tr_b128(v8 + (lgi % DG8) * 16));
         } else {
             #pragma unroll
@@ -579,14 +579,14 @@ void r4d_attn_ps_kernel(const uint16_t* __restrict__ gq, const uint16_t* __restr
     if (!live) return;
     const float ls = l_i + swap16(l_i);
     const float inv = (ls > 0.0f) ? (1.0f / ls) : 0.0f;
-    uint16_t* op = go + (long)(s0 + qpos) * o_ld + (long)hq * HD;
+    uint16_t* op = go + (int64_t)(s0 + qpos) * o_ld + (int64_t)hq * HD;
     #pragma unroll
     for (int t = 0; t < NKS; ++t) {
         uint32_t tw[4];
         if constexpr (PV8) {
             // The column scales of the lane's eight dims.
-            const float4 sa = *(const float4*)(gvs + (long)hq * HD + t * 16 + 8 * h);
-            const float4 sb = *(const float4*)(gvs + (long)hq * HD + t * 16 + 8 * h + 4);
+            const float4 sa = *(const float4*)(gvs + (int64_t)hq * HD + t * 16 + 8 * h);
+            const float4 sb = *(const float4*)(gvs + (int64_t)hq * HD + t * 16 + 8 * h + 4);
             const float vsc[8] = { sa.x, sa.y, sa.z, sa.w, sb.x, sb.y, sb.z, sb.w };
             #pragma unroll
             for (int e = 0; e < 8; ++e) acc[t][e] *= vsc[e];
@@ -898,15 +898,15 @@ void r4d_attn_wide_kernel(const uint16_t* __restrict__ gq, const uint16_t* __res
     if (slen <= 0 || q0 >= slen) return;
 
     const int d0 = wave * DW;
-    const uint16_t* qb = gq + (long)head * HD + d0;
-    const uint16_t* kb = gk + (long)head * HD + d0;
-    const uint16_t* vb = gv + (long)head * HD + d0;
+    const uint16_t* qb = gq + (int64_t)head * HD + d0;
+    const uint16_t* kb = gk + (int64_t)head * HD + d0;
+    const uint16_t* vb = gv + (int64_t)head * HD + d0;
     const float mul = scale * 1.44269504089f;
 
     D::frag qf[NS];
     {
         const int qr = min(q0 + c, slen - 1);
-        const uint16_t* p = qb + (long)(s0 + qr) * q_ld + 4 * h;
+        const uint16_t* p = qb + (int64_t)(s0 + qr) * q_ld + 4 * h;
         #pragma unroll
         for (int t = 0; t < NS; ++t) {
             const uint2 lo = *(const uint2*)(p + 16 * t), hi = *(const uint2*)(p + 16 * t + 8);
@@ -924,7 +924,7 @@ void r4d_attn_wide_kernel(const uint16_t* __restrict__ gq, const uint16_t* __res
         for (int j = 0; j < KT / 16; ++j) {
             v8f sp = (v8f){0, 0, 0, 0, 0, 0, 0, 0};
             const int kr = min(k0 + 16 * j + c, slen - 1);
-            const uint16_t* p = kb + (long)(s0 + kr) * k_ld + 4 * h;
+            const uint16_t* p = kb + (int64_t)(s0 + kr) * k_ld + 4 * h;
             #pragma unroll
             for (int t = 0; t < NS; ++t) {
                 const uint2 lo = *(const uint2*)(p + 16 * t), hi = *(const uint2*)(p + 16 * t + 8);
@@ -969,7 +969,7 @@ void r4d_attn_wide_kernel(const uint16_t* __restrict__ gq, const uint16_t* __res
             const uint4 pu = *(const uint4*)&sP[c * PP + 16 * ks + 8 * h];
             const D::frag pf = D::mk(make_uint2(pu.x, pu.y), make_uint2(pu.z, pu.w));
             const int kr = min(k0 + 16 * ks + 8 * h + (lane & 7), slen - 1);
-            const uint16_t* vp = vb + (long)(s0 + kr) * v_ld + 8 * ((lane >> 3) & 1);
+            const uint16_t* vp = vb + (int64_t)(s0 + kr) * v_ld + 8 * ((lane >> 3) & 1);
             #pragma unroll
             for (int t = 0; t < NS; ++t) {
                 const uint4 u = __builtin_bit_cast(uint4, load_tr_b128(vp + 16 * t));
@@ -981,7 +981,7 @@ void r4d_attn_wide_kernel(const uint16_t* __restrict__ gq, const uint16_t* __res
     __syncthreads();
     if (q0 + c >= slen) return;
     const float inv = sL[c] > 0.0f ? 1.0f / sL[c] : 0.0f;
-    uint16_t* op = go + (long)(s0 + q0 + c) * o_ld + (long)head * HD + d0;
+    uint16_t* op = go + (int64_t)(s0 + q0 + c) * o_ld + (int64_t)head * HD + d0;
     #pragma unroll
     for (int t = 0; t < NS; ++t) {
         uint32_t tw[4];

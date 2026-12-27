@@ -1,0 +1,8 @@
+--- a/common/json-partial.cpp
++++ b/common/json-partial.cpp
+@@ -1,4 +1,5 @@
+ #include "json-partial.h"
++#include <functional>
+ 
+ #include "log.h"
+ 

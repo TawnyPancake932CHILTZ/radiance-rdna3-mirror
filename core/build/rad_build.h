@@ -183,6 +183,7 @@ public:
      * the dtypes of a targeted GEMM's activation and output from them. */
     const std::vector<rad_buf>& op_read_set (rad_op h) const { return op_bufs_[h].reads; }
     const std::vector<rad_buf>& op_write_set(rad_op h) const { return op_bufs_[h].writes; }
+    int place_vision_on_cpu();
 
     Program&       program()       { return prog_; }
     const Program& program() const { return prog_; }

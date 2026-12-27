@@ -27,6 +27,7 @@
 #include <set>
 #include <sstream>
 #include <sys/stat.h>
+#include <filesystem>
 
 namespace rad {
 
@@ -224,6 +225,7 @@ static const Flag g_flags[] = {
     "                                    X-Forwarded-For, for the log; vouching changes attribution,\n"
     "                                    never access; repeatable" },
     { "--served-model-name",  "NAME",   "the model id /v1/models lists and responses carry; default the container's name" },
+    { "--vision-residency", "WHERE", "resident (default) | cpu: execute the complete Qwen vision tower on the selected site" },
     { "--mm-max-patches",     "N",      "patches one encoder pass carries, and so the largest image (a patch is 16x16\n"
                                         "pixels). Default `auto`: 16384 when the container carries a vision tower. 0\n"
                                         "serves text only and keeps the tower off the card" },
@@ -678,6 +680,12 @@ int config_parse(int argc, char** argv, Config* c) {
                 return RAD_E_INVAL;
             }
             if (!emb) {
+#ifdef _WIN32
+                if (!share_dir.empty() || !disk_dir.empty()) {
+                    RAD_ERR("file-backed n-gram placement directories require Linux");
+                    return RAD_E_UNSUPPORTED;
+                }
+#endif
                 c->ngram_share_dir = share_dir;
                 c->ngram_disk_dir = disk_dir;
             }
@@ -901,6 +909,14 @@ int config_parse(int argc, char** argv, Config* c) {
         else if (S("--image-gen-max-refs")) {
             if (!(v = need(i)) || !parse_int(a.c_str(), v, 1, INT64_MAX, &c->image_gen_max_refs))
                 return RAD_E_INVAL;
+        }
+        else if (S("--vision-residency")) {
+            if (!(v = need(i))) return RAD_E_INVAL;
+            if (std::strcmp(v, "resident") && std::strcmp(v, "cpu")) {
+                RAD_ERR("--vision-residency takes resident or cpu, not '%s'", v);
+                return RAD_E_INVAL;
+            }
+            c->vision_cpu = !std::strcmp(v, "cpu");
         }
         else if (S("--mm-max-patches")) {
             if (!(v = need(i))) return RAD_E_INVAL;
@@ -1236,8 +1252,8 @@ int config_parse(int argc, char** argv, Config* c) {
             return RAD_E_INVAL;
         }
         if (!L.dir.empty()) {
-            struct stat sb{};
-            if (stat(L.dir.c_str(), &sb) != 0 || !S_ISDIR(sb.st_mode)) {
+            std::error_code ec;
+            if (!std::filesystem::is_directory(L.dir, ec)) {
                 RAD_ERR("--lora-dir '%s' is not a directory", L.dir.c_str());
                 return RAD_E_INVAL;
             }

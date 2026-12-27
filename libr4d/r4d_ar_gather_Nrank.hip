@@ -28,29 +28,29 @@
 // Peer arguments are in ascending global rank with the current rank removed; `out` is
 // world_size * n_elem elements. Declared extern "C" here so the definitions below get C linkage;
 // r4d_ar_entry.hip repeats the prototypes at its call site, since r4d.h does not declare them.
-extern "C" void r4d_ar_gather_3rank(long peer_scratch0, long peer_scratch1,
-                                    long peer_flags0, long peer_flags1,
-                                    long my_scratch, long my_flags, long seq_ctrs,
-                                    long slot_stride16, long inp, long out, long n_elem,
-                                    long dtype, long rank, long row_elems, long stream,
-                                    long nblocks, long nthreads, long drain, long acq, long pub,
-                                    long dpitch, long spitch);
-extern "C" void r4d_ar_gather_4rank(long peer_scratch0, long peer_scratch1, long peer_scratch2,
-                                    long peer_flags0, long peer_flags1, long peer_flags2,
-                                    long my_scratch, long my_flags, long seq_ctrs,
-                                    long slot_stride16, long inp, long out, long n_elem,
-                                    long dtype, long rank, long row_elems, long stream,
-                                    long nblocks, long nthreads, long drain, long acq, long pub,
-                                    long gate, long gate_ctr, long dpitch, long spitch, long chain);
-extern "C" void r4d_ar_gather_8rank(long peer_scratch0, long peer_scratch1, long peer_scratch2,
-                                    long peer_scratch3, long peer_scratch4, long peer_scratch5,
-                                    long peer_scratch6, long peer_flags0, long peer_flags1,
-                                    long peer_flags2, long peer_flags3, long peer_flags4,
-                                    long peer_flags5, long peer_flags6, long my_scratch,
-                                    long my_flags, long seq_ctrs, long slot_stride16, long inp,
-                                    long out, long n_elem, long dtype, long rank, long row_elems,
-                                    long stream, long nblocks, long nthreads, long drain, long acq,
-                                    long pub, long dpitch, long spitch);
+extern "C" void r4d_ar_gather_3rank(int64_t peer_scratch0, int64_t peer_scratch1,
+                                    int64_t peer_flags0, int64_t peer_flags1,
+                                    int64_t my_scratch, int64_t my_flags, int64_t seq_ctrs,
+                                    int64_t slot_stride16, int64_t inp, int64_t out, int64_t n_elem,
+                                    int64_t dtype, int64_t rank, int64_t row_elems, int64_t stream,
+                                    int64_t nblocks, int64_t nthreads, int64_t drain, int64_t acq, int64_t pub,
+                                    int64_t dpitch, int64_t spitch);
+extern "C" void r4d_ar_gather_4rank(int64_t peer_scratch0, int64_t peer_scratch1, int64_t peer_scratch2,
+                                    int64_t peer_flags0, int64_t peer_flags1, int64_t peer_flags2,
+                                    int64_t my_scratch, int64_t my_flags, int64_t seq_ctrs,
+                                    int64_t slot_stride16, int64_t inp, int64_t out, int64_t n_elem,
+                                    int64_t dtype, int64_t rank, int64_t row_elems, int64_t stream,
+                                    int64_t nblocks, int64_t nthreads, int64_t drain, int64_t acq, int64_t pub,
+                                    int64_t gate, int64_t gate_ctr, int64_t dpitch, int64_t spitch, int64_t chain);
+extern "C" void r4d_ar_gather_8rank(int64_t peer_scratch0, int64_t peer_scratch1, int64_t peer_scratch2,
+                                    int64_t peer_scratch3, int64_t peer_scratch4, int64_t peer_scratch5,
+                                    int64_t peer_scratch6, int64_t peer_flags0, int64_t peer_flags1,
+                                    int64_t peer_flags2, int64_t peer_flags3, int64_t peer_flags4,
+                                    int64_t peer_flags5, int64_t peer_flags6, int64_t my_scratch,
+                                    int64_t my_flags, int64_t seq_ctrs, int64_t slot_stride16, int64_t inp,
+                                    int64_t out, int64_t n_elem, int64_t dtype, int64_t rank, int64_t row_elems,
+                                    int64_t stream, int64_t nblocks, int64_t nthreads, int64_t drain, int64_t acq,
+                                    int64_t pub, int64_t dpitch, int64_t spitch);
 
 // Where a rank's words land: the 2-rank r4d_g_dst generalised to WS. Named differently because two
 // __device__ definitions of one name in the two units would violate the ODR.
@@ -187,11 +187,11 @@ __global__ void r4dchain_ar_gather_wide(
 // `row_elems` is the row width in elements, 0 for plain concatenation. The entry point checks it
 // already; it is rechecked here because this is the half that throws.
 template <int WS>
-static void ar_gather_wide_launch(const long* peer_scratch, const long* peer_flags, long my_scratch,
-                                  long my_flags, long seq_ctrs, long slot_stride16, long inp,
-                                  long out, long n_elem, long dtype, long rank, long row_elems,
-                                  long stream_i, long nblocks, long nthreads, long drain, long acq,
-                                  long pub, long gate, long gate_ctr, long dpitch, long spitch,
+static void ar_gather_wide_launch(const int64_t* peer_scratch, const int64_t* peer_flags, int64_t my_scratch,
+                                  int64_t my_flags, int64_t seq_ctrs, int64_t slot_stride16, int64_t inp,
+                                  int64_t out, int64_t n_elem, int64_t dtype, int64_t rank, int64_t row_elems,
+                                  int64_t stream_i, int64_t nblocks, int64_t nthreads, int64_t drain, int64_t acq,
+                                  int64_t pub, int64_t gate, int64_t gate_ctr, int64_t dpitch, int64_t spitch,
                                   bool chain = false) {
   constexpr int NPEERS = WS - 1;
   static_assert(NPEERS <= R4D_AR_WIDE_MAX_PEERS, "npeers exceeds the peer bundle bound");
@@ -202,29 +202,29 @@ static void ar_gather_wide_launch(const long* peer_scratch, const long* peer_fla
                              " ranks this entry point is compiled for");
 
   const int esize = (dtype == 2) ? 4 : 2;
-  const long nbytes = (long)n_elem * esize;
+  const int64_t nbytes = (int64_t)n_elem * esize;
   if (nbytes % 16 != 0) throw std::runtime_error("all_gather: n_elem*esize not 16B-aligned");
-  const long n16l = nbytes / 16;
-  if (n16l > (long)slot_stride16)
+  const int64_t n16l = nbytes / 16;
+  if (n16l > (int64_t)slot_stride16)
     throw std::runtime_error("all_gather: message (" + std::to_string(n16l) +
                              " 16B words) exceeds the per-source slot stride (" +
                              std::to_string(slot_stride16) + ")");
   const int n16 = (int)n16l;
 
-  long rowb = (long)row_elems * esize;
+  int64_t rowb = (int64_t)row_elems * esize;
   if (row_elems > 0 && (rowb % 16 != 0 || nbytes % rowb != 0))
     throw std::runtime_error("all_gather: row is not a whole number of 16B words");
   const int row16 = row_elems > 0 ? (int)(rowb / 16) : 0;
   // The output's row pitch in elements, 0 for a tight [rows][WS][row]: whole words, at least the
   // WS ranks' row (the gathered rows as the leading columns of a wider buffer).
-  const long dpb = (long)dpitch * esize;
-  if (dpitch > 0 && (row16 <= 0 || dpb % 16 != 0 || dpitch < (long)WS * row_elems))
+  const int64_t dpb = (int64_t)dpitch * esize;
+  if (dpitch > 0 && (row16 <= 0 || dpb % 16 != 0 || dpitch < (int64_t)WS * row_elems))
     throw std::runtime_error("all_gather: the output pitch is not a whole number of 16B words "
                              "at least " + std::to_string(WS) + " rows wide");
   const int dp16 = dpitch > 0 ? (int)(dpb / 16) : WS * row16;
   // The input's row pitch in elements, 0 for tight rows: whole words, at least a row (a rank's
   // window of a wider row).
-  const long spb = (long)spitch * esize;
+  const int64_t spb = (int64_t)spitch * esize;
   if (spitch > 0 && (row16 <= 0 || spb % 16 != 0 || spitch < row_elems))
     throw std::runtime_error("all_gather: the input pitch is not a whole number of 16B words "
                              "at least a row wide");
@@ -251,11 +251,11 @@ static void ar_gather_wide_launch(const long* peer_scratch, const long* peer_fla
   // As in the all-reduce sharing this instance, check against the allocations: scratch backs 2*WS
   // slots of the stride, flags one word per (block, source rank), seq a handshake and a parity
   // word per block of capacity.
-  const long slot_bytes = 2L * WS * (long)slot_stride16 * 16;
-  const long flag_bytes = (long)nb * WS * (long)sizeof(unsigned int);
+  const int64_t slot_bytes = 2L * WS * (int64_t)slot_stride16 * 16;
+  const int64_t flag_bytes = (int64_t)nb * WS * (int64_t)sizeof(unsigned int);
   r4d_ar_check_extent(my_scratch, slot_bytes, "all_gather", "my_scratch");
   r4d_ar_check_extent(my_flags, flag_bytes, "all_gather", "my_flags");
-  r4d_ar_check_extent(seq_ctrs, 2L * R4D_AR_WIDE_MAX_BLOCKS * (long)sizeof(unsigned int),
+  r4d_ar_check_extent(seq_ctrs, 2L * R4D_AR_WIDE_MAX_BLOCKS * (int64_t)sizeof(unsigned int),
                       "all_gather", "seq_ctrs");
   for (int i = 0; i < NPEERS; ++i) {
     r4d_ar_check_extent(peer_scratch[i], slot_bytes, "all_gather", "peer scratch");
@@ -270,44 +270,44 @@ static void ar_gather_wide_launch(const long* peer_scratch, const long* peer_fla
 }
 
 /* Three ranks, e.g. Qwen3.8-Flash-Next padded to 36 heads / 3 KV heads (docs/TP3.md). */
-void r4d_ar_gather_3rank(long peer_scratch0, long peer_scratch1,
-                         long peer_flags0, long peer_flags1, long my_scratch,
-                         long my_flags, long seq_ctrs, long slot_stride16, long inp, long out,
-                         long n_elem, long dtype, long rank, long row_elems, long stream,
-                         long nblocks, long nthreads, long drain, long acq, long pub, long dpitch,
-                         long spitch) {
-  const long ps[2] = {peer_scratch0, peer_scratch1};
-  const long pf[2] = {peer_flags0, peer_flags1};
+void r4d_ar_gather_3rank(int64_t peer_scratch0, int64_t peer_scratch1,
+                         int64_t peer_flags0, int64_t peer_flags1, int64_t my_scratch,
+                         int64_t my_flags, int64_t seq_ctrs, int64_t slot_stride16, int64_t inp, int64_t out,
+                         int64_t n_elem, int64_t dtype, int64_t rank, int64_t row_elems, int64_t stream,
+                         int64_t nblocks, int64_t nthreads, int64_t drain, int64_t acq, int64_t pub, int64_t dpitch,
+                         int64_t spitch) {
+  const int64_t ps[2] = {peer_scratch0, peer_scratch1};
+  const int64_t pf[2] = {peer_flags0, peer_flags1};
   /* No link gate at three ranks: the row answers 1, the engine releases by barrier. */
   ar_gather_wide_launch<3>(ps, pf, my_scratch, my_flags, seq_ctrs, slot_stride16, inp, out, n_elem,
                            dtype, rank, row_elems, stream, nblocks, nthreads, drain, acq, pub,
                            0L, 0L, dpitch, spitch);
 }
 
-void r4d_ar_gather_4rank(long peer_scratch0, long peer_scratch1, long peer_scratch2,
-                         long peer_flags0, long peer_flags1, long peer_flags2, long my_scratch,
-                         long my_flags, long seq_ctrs, long slot_stride16, long inp, long out,
-                         long n_elem, long dtype, long rank, long row_elems, long stream,
-                         long nblocks, long nthreads, long drain, long acq, long pub, long gate,
-                         long gate_ctr, long dpitch, long spitch, long chain) {
-  const long ps[3] = {peer_scratch0, peer_scratch1, peer_scratch2};
-  const long pf[3] = {peer_flags0, peer_flags1, peer_flags2};
+void r4d_ar_gather_4rank(int64_t peer_scratch0, int64_t peer_scratch1, int64_t peer_scratch2,
+                         int64_t peer_flags0, int64_t peer_flags1, int64_t peer_flags2, int64_t my_scratch,
+                         int64_t my_flags, int64_t seq_ctrs, int64_t slot_stride16, int64_t inp, int64_t out,
+                         int64_t n_elem, int64_t dtype, int64_t rank, int64_t row_elems, int64_t stream,
+                         int64_t nblocks, int64_t nthreads, int64_t drain, int64_t acq, int64_t pub, int64_t gate,
+                         int64_t gate_ctr, int64_t dpitch, int64_t spitch, int64_t chain) {
+  const int64_t ps[3] = {peer_scratch0, peer_scratch1, peer_scratch2};
+  const int64_t pf[3] = {peer_flags0, peer_flags1, peer_flags2};
   ar_gather_wide_launch<4>(ps, pf, my_scratch, my_flags, seq_ctrs, slot_stride16, inp, out, n_elem,
                            dtype, rank, row_elems, stream, nblocks, nthreads, drain, acq, pub,
                            gate, gate_ctr, dpitch, spitch, chain != 0);
 }
 
-void r4d_ar_gather_8rank(long peer_scratch0, long peer_scratch1, long peer_scratch2,
-                         long peer_scratch3, long peer_scratch4, long peer_scratch5,
-                         long peer_scratch6, long peer_flags0, long peer_flags1, long peer_flags2,
-                         long peer_flags3, long peer_flags4, long peer_flags5, long peer_flags6,
-                         long my_scratch, long my_flags, long seq_ctrs, long slot_stride16,
-                         long inp, long out, long n_elem, long dtype, long rank, long row_elems,
-                         long stream, long nblocks, long nthreads, long drain, long acq,
-                         long pub, long dpitch, long spitch) {
-  const long ps[7] = {peer_scratch0, peer_scratch1, peer_scratch2, peer_scratch3,
+void r4d_ar_gather_8rank(int64_t peer_scratch0, int64_t peer_scratch1, int64_t peer_scratch2,
+                         int64_t peer_scratch3, int64_t peer_scratch4, int64_t peer_scratch5,
+                         int64_t peer_scratch6, int64_t peer_flags0, int64_t peer_flags1, int64_t peer_flags2,
+                         int64_t peer_flags3, int64_t peer_flags4, int64_t peer_flags5, int64_t peer_flags6,
+                         int64_t my_scratch, int64_t my_flags, int64_t seq_ctrs, int64_t slot_stride16,
+                         int64_t inp, int64_t out, int64_t n_elem, int64_t dtype, int64_t rank, int64_t row_elems,
+                         int64_t stream, int64_t nblocks, int64_t nthreads, int64_t drain, int64_t acq,
+                         int64_t pub, int64_t dpitch, int64_t spitch) {
+  const int64_t ps[7] = {peer_scratch0, peer_scratch1, peer_scratch2, peer_scratch3,
                       peer_scratch4, peer_scratch5, peer_scratch6};
-  const long pf[7] = {peer_flags0, peer_flags1, peer_flags2, peer_flags3,
+  const int64_t pf[7] = {peer_flags0, peer_flags1, peer_flags2, peer_flags3,
                       peer_flags4, peer_flags5, peer_flags6};
   /* No link gate at eight ranks: the row answers 1, the engine releases by barrier. */
   ar_gather_wide_launch<8>(ps, pf, my_scratch, my_flags, seq_ctrs, slot_stride16, inp, out, n_elem,

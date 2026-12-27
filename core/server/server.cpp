@@ -1,5 +1,6 @@
 #include "server.h"
 #include "server_priv.h"
+#include "mm/processor.h"
 
 #include <cstdio>
 #include "clef.h"
@@ -15,6 +16,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <unordered_set>
 #include <cmath>
 #include <chrono>
 #include <thread>
@@ -36,6 +38,8 @@ Server::Server(const Deps& d, const ServerOptions& o)
     lim_.default_max_tokens = opt_.default_max_tokens;
     lim_.max_tokens_cap = opt_.max_tokens_cap;
     lim_.max_n = opt_.max_n;
+    lim_.capture_query_span = opt_.capture_query_span;
+    lim_.capture_history_boundary = opt_.capture_history_boundary;
     lim_.max_stops = opt_.max_stops;
     lim_.max_stop_bytes = opt_.max_stop_bytes;
     lim_.allow_image = opt_.allow_image;
@@ -118,6 +122,15 @@ void Server::drain_graveyard(int timeout_ms) {
  * /reset_prefix_cache is POST (it changes state), and /ping takes GET and POST because load
  * balancers differ. */
 void Server::register_routes() {
+    // Front discovers routes from a prototype Server without model dependencies.
+    // Keep the route table stable; decide availability on the actual model server.
+    router_.get("/api/monitor/snapshot",[this](const HttpRequest&) {
+        if(!deps_.integration_monitor)
+            return HttpResponse::json_body(404,"{\"error\":\"monitor unavailable\"}");
+        auto value=deps_.integration_monitor();
+        if(value.empty())return HttpResponse::json_body(503,"{\"error\":\"monitor unavailable\"}");
+        return HttpResponse::json_body(200,std::move(value));
+    });
     router_.post("/v1/chat/completions", [this](const HttpRequest& q) { return handle_chat(q); });
     router_.post("/v1/completions",      [this](const HttpRequest& q) { return handle_completion(q); });
     router_.post("/v1/embeddings",       [this](const HttpRequest& q) { return handle_embeddings(q); });
@@ -550,6 +563,7 @@ int Server::submit_all(const OaiRequest& r, std::vector<Generation>* gens, ApiEr
             g.index = idx;
             g.prompt_index = (int)p;
             g.sink = std::make_shared<Sink>();
+            g.sink->response_id = r.id;
             if (r.want_logprobs) g.sink->enable_logprobs(r.n_logprobs);
             g.think.start(r.sp.reasoning);
             g.detok = deps_.tok->detokenizer(r.stop, r.preserved_tokens);
@@ -561,6 +575,12 @@ int Server::submit_all(const OaiRequest& r, std::vector<Generation>* gens, ApiEr
 
             Request rq;
             rq.prompt = r.prompts[p].tokens;
+            rq.query_begin = r.prompts[p].query_begin;
+            rq.history_end = r.prompts[p].history_end;
+            rq.history_reuse_end = r.prompts[p].history_end;
+            rq.history_fallback_end = r.prompts[p].history_fallback_end;
+            rq.message_spans = r.prompts[p].message_spans;
+            rq.query_end = r.prompts[p].query_end;
             rq.sp = r.sp;
             rq.sp.use_control_vector = projection_on;
             /* Distinct seeds per choice, or `n` identical completions. An offset suffices: the
@@ -574,11 +594,21 @@ int Server::submit_all(const OaiRequest& r, std::vector<Generation>* gens, ApiEr
             rq.priority = r.priority;
             rq.stream = r.stream;
             rq.media = r.prompts[p].media;
+            g.sink->media = rq.media;
             rq.session_label = r.session_label;
             rq.lora_slot = lora_slot;
             rq.lora_uid = lora_uid;
             g.lora_hold = lora_hold;
+            rq.cache_owner = r.cache_owner;
             rq.sink = g.sink.get();
+            if (opt_.validate_request) {
+                const auto why = opt_.validate_request(rq);
+                if (!why.empty()) {
+                    *err = err_unsupported("request", why);
+                    gens->resize(first); // no request in this batch was submitted
+                    return RAD_E_INVAL;
+                }
+            }
             rqs.push_back(std::move(rq));
             gens->push_back(std::move(g));
         }
@@ -864,8 +894,17 @@ TimingsOut Server::timings_of(const Sink* const* sinks, size_t n, int64_t receiv
     TimingsOut t;
     int64_t admit = INT64_MAX, first_lo = INT64_MAX, first_hi = INT64_MIN, last = INT64_MIN;
     bool admitted = true;
+    std::unordered_set<const mm::Item*> measured_media;
     for (size_t i = 0; i < n; ++i) {
         const Sink& s = *sinks[i];
+        if(s.media) for(const auto& placed:s.media->items) {
+            if(!measured_media.insert(placed.item.get()).second)continue;
+            const auto& item=*placed.item;const auto& v=*item.stats;
+            t.image_decode_ns+=v.decode_ns.load();t.image_preprocess_ns+=v.preprocess_ns.load();
+            t.image_queue_ns+=v.queued_ns.load();t.image_encode_ns+=v.encode_ns.load();
+            t.image_cache_hits+=v.cache_hits.load();t.image_cache_misses+=v.cache_misses.load();
+            t.image_tokens+=item.n_rows();
+        }
         const int64_t produced = s.n_produced();
         t.predicted_n      += produced;
         t.draft_n          += s.n_drafted();

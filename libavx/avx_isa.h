@@ -10,8 +10,8 @@
  *
  * Levels:
  *   AVX_LEVEL_SCALAR (0)  x86-64 baseline. The compiler uses SSE2 for scalar float, but nothing is
- *                         hand-vectorised. Always selectable; every other level is checked
- *                         against it.
+ *                         hand-vectorised. Included in the default build; every other level is
+ *                         checked against it.
  *   AVX_LEVEL_AVX    (1)  AVX. 256-bit float only: Sandy/Ivy Bridge have no 256-bit integer ALU
  *                         and no FMA, so the bf16<->f32 conversions in avx_vec.h split into two
  *                         128-bit halves and every a*b+c is a separate mul and add.
@@ -35,6 +35,13 @@
 
 #include "rad_abi.h"
 
+#ifndef RAD_AVX_LEVEL_MASK
+#define RAD_AVX_LEVEL_MASK 15
+#endif
+#if RAD_AVX_LEVEL_MASK <= 0 || (RAD_AVX_LEVEL_MASK & ~15)
+#error "RAD_AVX_LEVEL_MASK must select at least one of levels 0 through 3"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -49,14 +56,14 @@ enum {
 
 /* The highest level this CPU can execute, computed once. Safe to call before rad_plugin_open. */
 int         avx_isa_detect(void);
-/* The level currently selected. Defaults to avx_isa_detect(). */
+/* The compiled level currently selected, or -1 when none runs on this CPU. */
 int         avx_isa_level(void);
 const char* avx_isa_name(int level);
 
 /* Force a level; for the checker only. An exported symbol rather than an environment variable, so
  * a deployment cannot change what a kernel computes by accident and the engine never reaches it.
- * Returns the level selected, min(requested, detected): a level the CPU cannot execute would
- * SIGILL. */
+ * Returns the highest compiled level no greater than requested and detected. Returns
+ * RAD_E_UNSUPPORTED without changing the live table when no such level was compiled. */
 int         avx_isa_force(int level);
 
 /* Run every parallel region with `threads` team threads whatever its work threshold, or restore
@@ -171,7 +178,8 @@ extern const AvxKernelTable avx_table_v1;
 extern const AvxKernelTable avx_table_v2;
 extern const AvxKernelTable avx_table_v3;
 
-/* The table for a level, or the scalar table if that level was not built. */
+/* The exact table for a level, or null when that level was not compiled. An invalid
+ * level preserves the scalar fallback when the scalar implementation was compiled. */
 const AvxKernelTable* avx_table_for(int level);
 /* The live table the thunks call. Repointed by avx_isa_force. */
 const AvxKernelTable* avx_table_live(void);

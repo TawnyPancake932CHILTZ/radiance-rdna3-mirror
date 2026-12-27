@@ -304,11 +304,11 @@ __global__ void r3d_w5a16_split_reduce(const float* __restrict__ Scr,
 static float* s_scratch_pool = nullptr;
 static size_t s_scratch_sz = 0;
 
-extern "C" int r3d_gemm_nt_q_w5a16_m64(long a, long wq, long bsz, size_t off_scale,
-                                       size_t off_zero, size_t off_hi, long y, int M, int N,
+extern "C" int r3d_gemm_nt_q_w5a16_m64(int64_t a, int64_t wq, int64_t bsz, size_t off_scale,
+                                       size_t off_zero, size_t off_hi, int64_t y, int M, int N,
                                        int K, int a_ld, int y_ld,
                                        int wv, int sk, int mb, int npw, int nt,
-                                       long stream)
+                                       int64_t stream)
 {
     if (!a || !wq || !bsz || !y) return -1;
     if (M < 1 || M > kMaxM) return -2;
@@ -440,7 +440,7 @@ extern "C" int r3d_rad_gemm_nt_q_w5a16_m64(const RadArgs* a, RadStream s)
                                           (size_t)(z_b - (const uint8_t*)r3d_p(BS)),
                                           (size_t)(h_b - (const uint8_t*)r3d_p(BS)),
                                           r3d_addr(Y), (int)M, (int)N, (int)K, (int)ap, (int)yp,
-                                          wv, sk, mb, npw, nt, (long)(uintptr_t)s);
+                                          wv, sk, mb, npw, nt, (int64_t)(uintptr_t)s);
     if (e == 0) return RAD_OK;
     return R3D_NO(e == -1 ? RAD_E_INVAL : e == -2 ? RAD_E_SHAPE : RAD_E_DEVICE);
 }

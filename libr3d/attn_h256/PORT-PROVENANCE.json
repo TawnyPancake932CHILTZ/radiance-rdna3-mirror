@@ -1,0 +1,58 @@
+{
+  "revision": "ddcb9c69bb6c9ff270f8436bd4c059fba88ac6b7",
+  "transform": "HALO -> R3DA, Halo -> R3da, halo -> r3da; provenance comment prepended",
+  "files": {
+    "halo_attn_decode_h256_gqa6.hip": {
+      "source_sha256": "1f395d6ad06d2d7a004a1cd97195890e459ab059e83c9f2cc71d69c1a1178c4a",
+      "target": "r3da_attn_decode_h256_gqa6.hip"
+    },
+    "halo_attn_args.h": {
+      "source_sha256": "679c35f05601a32268656ef9a9cb344267e72e8a3c4ec476778f319569c5fa73",
+      "target": "r3da_attn_args.h"
+    },
+    "halo_args.h": {
+      "source_sha256": "87b82cb8bb3e9628e8f42f5acd0cf3db29ec81484e28a4699262a8fbdce35dd7",
+      "target": "r3da_args.h"
+    },
+    "halo.h": {
+      "source_sha256": "b537b0a610a95f1f529b7dc0ad5980bad0788bd8646bd973a058d7d8b4369b71",
+      "target": "r3da.h"
+    },
+    "halo_chain.h": {
+      "source_sha256": "1371dbb157e55831499480ec9e57ed71915d8aadca5e84e05caf80f5d0d88f59",
+      "target": "r3da_chain.h"
+    },
+    "halo_q8.h": {
+      "source_sha256": "f8685f99c049b2a6bdf000aa7bd7a6d56717e9b9267e6b69ce1f3637a28d76fa",
+      "target": "r3da_q8.h"
+    },
+    "halo_fp8_wmma.h": {
+      "source_sha256": "f6713080ec1ab52ed3ceb7bcfe4cd8a1f2e403c34c313cb69b99a60f8fd31334",
+      "target": "r3da_fp8_wmma.h"
+    },
+    "halo_fp8_frag.h": {
+      "source_sha256": "ca090ff5bf64b856d12640d1a5cc6a113a83765dfc9a2416e8985864e1e344f7",
+      "target": "r3da_fp8_frag.h"
+    },
+    "halo_common.h": {
+      "source_sha256": "52b9ecd3d97b5534ac0341434a8c6bc5f7713689fca4a8d393331f9fc336843f",
+      "target": "r3da_common.h"
+    },
+    "halo_dt16.h": {
+      "source_sha256": "8c556588950dafc8dec3909da9f9b812007e1bdc2c0b3cf8593f885db03d6956",
+      "target": "r3da_dt16.h"
+    },
+    "halo_wmma.h": {
+      "source_sha256": "306b012029f4fa97c28271778eebc4258de262044d4bdedbb597dee9e0a44952",
+      "target": "r3da_wmma.h"
+    },
+    "halo_launch.h": {
+      "source_sha256": "d6625fa9ff1c29b642d77bedf93eebdbcd4089dbb1ff50be11b617d3477bf582",
+      "target": "r3da_launch.h"
+    },
+    "halo_attn_prefill_h256_gqa6.hip": {
+      "source_sha256": "3610a450287565d9e3dbfb4ced559c581b13ea92e87d6051d49c203a2dbc4e7c",
+      "target": "r3da_attn_prefill_h256_gqa6.hip"
+    }
+  }
+}diff --git a/libr3d/attn_h256/r3da.h b/libr3d/attn_h256/r3da.h

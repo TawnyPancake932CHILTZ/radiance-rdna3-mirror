@@ -5,10 +5,6 @@
 
 #include <cerrno>
 #include <cstring>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace rad {
 namespace {
@@ -72,9 +68,9 @@ struct Cursor {
 ImatrixFile::~ImatrixFile() { close(); }
 
 void ImatrixFile::close() {
-    if (map_) ::munmap(map_, (size_t)map_bytes_);
-    if (fd_ >= 0) ::close(fd_);
-    map_ = nullptr; map_bytes_ = 0; fd_ = -1;
+    view_.close();
+    file_.close();
+    map_ = nullptr; map_bytes_ = 0;
     gguf_ = false;
     entries_.clear(); index_.clear(); owned_.clear();
     dataset_.clear(); path_.clear();
@@ -85,13 +81,13 @@ int ImatrixFile::open(const std::string& path) {
     close();
     path_ = path;
 
-    fd_ = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd_ < 0) { RAD_ERR("%s: %s", path.c_str(), std::strerror(errno)); return RAD_E_IO; }
-
-    struct stat st{};
-    if (::fstat(fd_, &st) != 0) { RAD_ERR("%s: %s", path.c_str(), std::strerror(errno));
-                                  close(); return RAD_E_IO; }
-    map_bytes_ = (uint64_t)st.st_size;
+    std::string error;
+    if (!file_.open(path, platform::File::Read, &error)) {
+        RAD_ERR("%s: %s", path.c_str(), error.c_str()); return RAD_E_IO;
+    }
+    const int64_t bytes = file_.size();
+    if (bytes < 0) { close(); return RAD_E_IO; }
+    map_bytes_ = static_cast<uint64_t>(bytes);
     if (map_bytes_ < 8) {
         RAD_ERR("%s: %llu bytes -- too short to be an imatrix", path.c_str(),
                 (unsigned long long)map_bytes_);
@@ -99,10 +95,10 @@ int ImatrixFile::open(const std::string& path) {
         return RAD_E_FORMAT;
     }
 
-    void* m = ::mmap(nullptr, (size_t)map_bytes_, PROT_READ, MAP_PRIVATE, fd_, 0);
-    if (m == MAP_FAILED) { RAD_ERR("%s: mmap: %s", path.c_str(), std::strerror(errno));
-                           close(); return RAD_E_IO; }
-    map_ = (uint8_t*)m;
+    if (!view_.open(file_, 0, static_cast<int64_t>(map_bytes_))) {
+        RAD_ERR("%s: file mapping failed", path.c_str()); close(); return RAD_E_IO;
+    }
+    map_ = view_.data();
 
     int s;
     if (std::memcmp(map_, "GGUF", 4) == 0) { gguf_ = true;  s = read_gguf(map_, map_bytes_); }

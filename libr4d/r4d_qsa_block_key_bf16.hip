@@ -146,7 +146,7 @@ void qsa_block_key_kernel(QSA_BLOCK_KEY_PARAMS) {
 //
 // Without `bpos`, `pos0` is the position of the first block's first token and block i starts at
 // `pos0 + i * ratio`.
-static int r4d_qsa_block_key_bf16_emit(long k, long w, long page, long bpos, long out, int M,
+static int r4d_qsa_block_key_bf16_emit(int64_t k, int64_t w, int64_t page, int64_t bpos, int64_t out, int M,
                                       int n, int ratio, int rot, float eps, float wadd,
                                       float theta, float rscale, long long pos0, int k_ld,
                                       int o_ld, int mode, int s0, int s1, int s2, int bstep, int mc,
@@ -219,7 +219,7 @@ extern "C" int r4d_rad_qsa_block_key(const RadArgs* a, RadStream stream) {
     else if (mode_s && std::strcmp(mode_s, "neox")) return R4D_NO(RAD_E_SCHEMA);
     for (const char* v = r4d_gets(a, "sections"); v && *v;) {
         char* e = nullptr;
-        const long x = std::strtol(v, &e, 10);
+        const int64_t x = std::strtol(v, &e, 10);
         if (e == v) break;
         if (x <= 0 || n_sec >= 3) return R4D_NO(RAD_E_SHAPE);
         sec[n_sec++] = (int)x;

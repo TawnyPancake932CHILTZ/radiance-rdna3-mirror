@@ -28,8 +28,8 @@ int r3dh_gdn_chunk_scan_k128_v128_c64_bf16(
 int r3dh_gdn_chunk_scan_k128_v128_c64_bf16_sidx(
         const void* q, const void* k, const void* v, const void* A,
         const void* g, const void* beta, const void* h0, void* o, void* ht,
-        const void* cu, const void* ssm_state_indices, long indices_stride,
-        long state_slot_stride, long state_head_stride,
+        const void* cu, const void* ssm_state_indices, int64_t indices_stride,
+        int64_t state_slot_stride, int64_t state_head_stride,
         int N, int H, int Hg, int K, int V, int bt,
         float scale, int state_fp16, void* stream);
 void r3dh_gdn_dims(int* head_k, int* head_v, int* chunk);
@@ -48,11 +48,11 @@ int r3dh_gdn_kkt_solve_k128_c64_bf16(const void* k, const void* beta, const void
 // fused_sigmoid_gating_delta_rule_update.
 int r3dh_gdn_recurrent_update_k128_v128_bf16_fp32state(
         const void* q, const void* k, const void* v, const void* a, const void* b,
-        long ab_stride, int ab_is_bf16, const void* A_log, const void* dt_bias, void* state,
-        long state_slot_stride, long state_head_stride, void* o, void* oq, void* os,
-        long oq_pitch, long os_ld, const void* cu,
-        const void* ssm_state_indices, long indices_stride, const void* num_accepted,
-        const void* z_gate, long z_pitch, const void* norm_weight, float norm_eps, int norm_act,
+        int64_t ab_stride, int ab_is_bf16, const void* A_log, const void* dt_bias, void* state,
+        int64_t state_slot_stride, int64_t state_head_stride, void* o, void* oq, void* os,
+        int64_t oq_pitch, int64_t os_ld, const void* cu,
+        const void* ssm_state_indices, int64_t indices_stride, const void* num_accepted,
+        const void* z_gate, int64_t z_pitch, const void* norm_weight, float norm_eps, int norm_act,
         int N, int H, int Hg, int K, int V, float scale, float softplus_thr, int state_fp16,
         void* stream);
 

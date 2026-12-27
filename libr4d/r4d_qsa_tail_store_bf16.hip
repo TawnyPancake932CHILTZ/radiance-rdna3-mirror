@@ -81,7 +81,7 @@ void qsa_tail_store_kernel(QSA_TAIL_STORE_PARAMS) {
 //   sidx   [seqs][sidx_ld]       i32, the tail group's state row; column 0 is the committed slot
 //   state  [slots][ring][n]      bf16, this layer's tail cache; written only, untargeted rows
 //                                keep their contents
-static int r4d_qsa_tail_store_bf16_emit(long k, long pos, long cu, long sidx, long state, int T,
+static int r4d_qsa_tail_store_bf16_emit(int64_t k, int64_t pos, int64_t cu, int64_t sidx, int64_t state, int T,
                                        int n, int ring, int seqs, int slots, int k_ld, int s_slot,
                                        int s_row, int sidx_ld, RadStream stream,
                                        bool chain) {

@@ -95,7 +95,7 @@ static inline const void* r3d_p(const RadTensor* t) { return t ? t->data : nullp
 
 /* The same for an operand a kernel writes. */
 static inline void* r3d_wp(const RadTensor* t) { return t ? t->data : nullptr; }
-static inline long r3d_addr(const RadTensor* t) { return t ? (long)(uintptr_t)t->data : 0L; }
+static inline int64_t r3d_addr(const RadTensor* t) { return t ? (int64_t)(uintptr_t)t->data : 0L; }
 
 static inline long long r3d_dim(const RadTensor* t, int i) {
     if (!t || i < 0 || (uint32_t)i >= t->rank) return 0;

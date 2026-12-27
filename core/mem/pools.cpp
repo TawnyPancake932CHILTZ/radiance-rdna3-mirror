@@ -1,6 +1,8 @@
+#include "platform/aligned.h"
 /* pools.cpp -- see pools.h. */
 #include <algorithm>
 #include "mem/pools.h"
+#include "platform/aligned.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -27,10 +29,10 @@ public:
         (void)kind;
         if (bytes <= 0) return nullptr;
         int64_t n = align_up(bytes, (int64_t)RAD_ALIGN_POOL);
-        void* p = ::aligned_alloc((size_t)RAD_ALIGN_POOL, (size_t)n);
+        void* p = platform::aligned_allocate((size_t)RAD_ALIGN_POOL, (size_t)n);
         return p;
     }
-    void free(void* p, int kind) override { (void)kind; ::free(p); }
+    void free(void* p, int kind) override { (void)kind; platform::aligned_release(p); }
     const char* name() const override { return "malloc"; }
 };
 
@@ -64,6 +66,7 @@ void Pool::release() {
         alloc_->free(base_, kind_);
     }
     base_ = nullptr;
+    deferred_ = false;
     bytes_ = used_ = 0;
 }
 
@@ -81,6 +84,14 @@ int Pool::init(std::string_view nm, int64_t bytes, int kind, MemAllocator* a) {
     reset(nm, bytes, kind, a);
     if (bytes_ <= 0) return RAD_OK;
 
+#if defined(_WIN32) && defined(RAD_USE_HIP_RUNTIME)
+    const char* defer = std::getenv("RADIANCE_HIP_DEFER_KV");
+    if (nm == "vram_kv" && kind == RAD_MEM_DEVICE && defer && defer[0] == '1') {
+        deferred_ = true;
+        return RAD_OK;
+    }
+#endif
+
     base_ = a->alloc(bytes_, kind);
     if (!base_) {
         /* Refuse; never retry smaller (spec §6). Record the driver's reason. */
@@ -93,7 +104,21 @@ int Pool::init(std::string_view nm, int64_t bytes, int kind, MemAllocator* a) {
     return RAD_OK;
 }
 
+int Pool::materialize_deferred() {
+    if (!deferred_) return RAD_OK;
+    if (base_ || used_ || elastic_ || !alloc_) return RAD_E_STATE;
+    base_ = alloc_->alloc(bytes_, kind_);
+    if (!base_) {
+        shortfalls_.push_back({name_, "deferred backing", bytes_, 0, "allocation failed; capacity not reduced"});
+        return RAD_E_NOMEM;
+    }
+    deferred_ = false;
+    RAD_INFO("HIP_DEFER_KV backing after weight load: %lld bytes", (long long)bytes_);
+    return RAD_OK;
+}
+
 void* Pool::reserve(std::string_view what, int64_t bytes, int64_t align, int64_t* off_out) {
+    if (deferred_) return nullptr; // Must materialize before any published pool address.
     if (bytes < 0 || align <= 0) return nullptr;
     int64_t off = align_up(used_, align);
     if (off + bytes > bytes_) {

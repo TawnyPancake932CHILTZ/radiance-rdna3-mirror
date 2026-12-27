@@ -403,9 +403,9 @@ static int mt_for(int M, int K)
     return mt;
 }
 
-extern "C" int r3d_gemm_nt_q_mxfp4a8_m16(long a, long a_scale, long b, long b_scale, long y,
+extern "C" int r3d_gemm_nt_q_mxfp4a8_m16(int64_t a, int64_t a_scale, int64_t b, int64_t b_scale, int64_t y,
                                          int M, int N, int K, int group, int a_ld, int y_ld,
-                                         long long e8_row, long stream, int alu = 1)
+                                         long long e8_row, int64_t stream, int alu = 1)
 {
     if (!a || !a_scale || !b || !b_scale || !y) return -1;
     if (M < 1 || N < 1 || K < 1) return -2;
@@ -459,9 +459,9 @@ extern "C" int r3d_gemm_nt_q_mxfp4a8_m16(long a, long a_scale, long b, long b_sc
         return R3D_NO(-3);                                                            \
     } while (0)
 
-int launch_mxfp4a8_tiled(long av, long asv, long bvc, long bsv, long yv, int M, int N, int K,
+int launch_mxfp4a8_tiled(int64_t av, int64_t asv, int64_t bvc, int64_t bsv, int64_t yv, int M, int N, int K,
                          int group, int a_ld, long long b_row, int as_ld, long long e8_row,
-                         int y_ld, int nt, long stream, int alu = 1)
+                         int y_ld, int nt, int64_t stream, int alu = 1)
 {
     if (!av || !asv || !bvc || !bsv || !yv) return -1;
     if (M < kMMin || N < 1 || K < 1) return -2;
@@ -512,10 +512,10 @@ int launch_mxfp4a8_tiled(long av, long asv, long bvc, long bsv, long yv, int M, 
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_gemm_nt_q_mxfp4a8_tiled(long a, long a_scale, long b_codes, long b_scale, long y,
+extern "C" int r3d_gemm_nt_q_mxfp4a8_tiled(int64_t a, int64_t a_scale, int64_t b_codes, int64_t b_scale, int64_t y,
                                            int M, int N, int K, int group, int a_ld,
                                            long long b_row, int as_ld, long long e8_row,
-                                           int y_ld, int nt, long stream, int alu)
+                                           int y_ld, int nt, int64_t stream, int alu)
 {
     return launch_mxfp4a8_tiled(a, a_scale, b_codes, b_scale, y, M, N, K, group, a_ld, b_row,
                                 as_ld, e8_row, y_ld, nt, stream, alu);
@@ -555,6 +555,11 @@ static bool e8_scan_once(const void* p, long long n)
 
 static int r3d_mxfp4a8_m16_dispatch(const RadArgs* a, RadStream s, int alu)
 {
+#ifdef _WIN32
+    // The approximate ALU decoder maps FP4 zero to a nonzero f16 value.
+    // This qualification exposes only the exact lookup-table decoder.
+    if (alu) return R3D_NO(RAD_E_UNSUPPORTED);
+#endif
     if (!a) return R3D_NO(RAD_E_INVAL);
     const char* dt = r3d_gets(a, "dtype");
     if (dt && std::strcmp(dt, "mxfp4a8") != 0) return R3D_NO(RAD_E_DTYPE);
@@ -613,7 +618,7 @@ static int r3d_mxfp4a8_m16_dispatch(const RadArgs* a, RadStream s, int alu)
     const int rc = r3d_gemm_nt_q_mxfp4a8_m16(r3d_addr(A), r3d_addr(AS), r3d_addr(B), r3d_addr(BS),
                                              r3d_addr(Y), (int)M, (int)N, (int)K, kGroup,
                                              (int)ap, (int)yp, (long long)r3d_row_pitch(BS),
-                                             (long)s, alu);
+                                             (int64_t)s, alu);
     if (rc == -1) return R3D_NO(RAD_E_INVAL);
     if (rc == -2) return R3D_NO(RAD_E_SHAPE);
     if (rc == -3) return R3D_NO(RAD_E_STRIDE);
@@ -624,6 +629,9 @@ static int r3d_mxfp4a8_m16_dispatch(const RadArgs* a, RadStream s, int alu)
 
 static int r3d_mxfp4a8_tiled_dispatch(const RadArgs* a, RadStream s, int alu)
 {
+#ifdef _WIN32
+    if (alu) return R3D_NO(RAD_E_UNSUPPORTED);
+#endif
     if (!a) return R3D_NO(RAD_E_INVAL);
     const char* dt = r3d_gets(a, "dtype");
     if (dt && std::strcmp(dt, "mxfp4a8") != 0) return R3D_NO(RAD_E_DTYPE);
@@ -701,7 +709,7 @@ static int r3d_mxfp4a8_tiled_dispatch(const RadArgs* a, RadStream s, int alu)
     const int rc = r3d_gemm_nt_q_mxfp4a8_tiled(r3d_addr(A), r3d_addr(AS), r3d_addr(B),
                                                r3d_addr(BS), r3d_addr(Y), (int)M, (int)N,
                                                (int)K, kGroup, (int)ap, cp, (int)as_p, e8p,
-                                               (int)yp, nt, (long)s, alu);
+                                               (int)yp, nt, (int64_t)s, alu);
     if (rc == -1) return R3D_NO(RAD_E_INVAL);
     if (rc == -2) return R3D_NO(RAD_E_SHAPE);
     if (rc == -3) return R3D_NO(RAD_E_STRIDE);

@@ -879,8 +879,13 @@ typedef struct RadOperand {
     ((RadOperand){ RAD_OPK_RAW, (dt), 0, (void*)(ptr), 0, (r), (c) })
 #define RAD_NONE            ((RadOperand){ RAD_OPK_NONE,   RAD_DT_INVALID, 0, 0, 0, 0, 0 })
 
+#ifdef __cplusplus
+#define RAD_OPD(...)  std::to_array<RadOperand>({ __VA_ARGS__ }).data(), \
+                      (int)std::tuple_size_v<decltype(std::to_array<RadOperand>({ __VA_ARGS__ }))>
+#else
 #define RAD_OPD(...)  ((const RadOperand[]){ __VA_ARGS__ }), \
                       (int)(sizeof((const RadOperand[]){ __VA_ARGS__ }) / sizeof(RadOperand))
+#endif
 
 /* ================================================================== issue */
 /* The core resolves each weight handle to a pointer, waits on the mover's event if the weight is
@@ -963,6 +968,18 @@ typedef struct RadRouting {
  * histogram back and the mover can be told what was wanted. The plugin computed them with
  * ordinary declared ops; this is the handoff, not a computation. */
 int rad_route_report(RadCtx* c, int layer, const RadRouting* r);
+
+/* Optional KV retrieval observation. The architecture calls this AFTER Q/K
+ * normalization and BEFORE RoPE. Operands borrow live buffers at anchor_op's
+ * lifetime; the consumer must enqueue its reads on the supplied compute stream.
+ * No installed observer means no copies and no change to the ordinary path. */
+int rad_kv_observing(RadCtx* c);
+/* Post-RoPE Q and the native paged cache, after kv_store on the producer stream.
+ * Optional observation only: no selection or host attention matrix in the engine. */
+int rad_kv_attention_observe(RadCtx* c, int layer, rad_kvgroup group, int64_t head_dim,
+                             rad_op anchor, RadOperand q);
+int rad_kv_observe(RadCtx* c, int layer, rad_kvgroup group, int64_t head_dim,
+                   rad_op anchor_op, RadOperand q, RadOperand k);
 
 /* A core-owned device row of at least `n_expert` int32 where a layer's expert counts can be
  * written in place; the core copies it to the host once at the end of the pass. A router that

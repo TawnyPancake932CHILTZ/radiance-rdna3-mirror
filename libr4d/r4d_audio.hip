@@ -1838,7 +1838,7 @@ int parse_ints(const char* s, int* v, int cap) {
     int n = 0;
     while (s && *s) {
         char* e = nullptr;
-        const long x = std::strtol(s, &e, 10);
+        const int64_t x = std::strtol(s, &e, 10);
         if (e == s) break;
         if (n == cap) return -1;
         v[n++] = (int)x;

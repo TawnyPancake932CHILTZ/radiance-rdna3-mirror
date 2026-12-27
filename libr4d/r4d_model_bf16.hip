@@ -996,7 +996,7 @@ __global__ __launch_bounds__(1024) void kv_store_streamed_i8_kernel(
 // (the core's derived buffers are all i32, core/sched/batch.cpp).
 
 /* The plugin entry and r4d.h's long-stream entry share this body. */
-static int embed_lookup_bf16_emit(long tok, long wte, long x, int M, int n_embd, int n_vocab,
+static int embed_lookup_bf16_emit(int64_t tok, int64_t wte, int64_t x, int M, int n_embd, int n_vocab,
                                   int vocab_off, int x_ld, float mult, RadStream stream,
                                   bool chain = false) {
     if (!tok || !wte || !x) return -1;
@@ -1009,8 +1009,8 @@ static int embed_lookup_bf16_emit(long tok, long wte, long x, int M, int n_embd,
                     (uint32_t)x_ld, mult) == RAD_OK ? 0 : -4;
 }
 
-extern "C" int r4d_embed_lookup_bf16(long tok, long wte, long x, int M, int n_embd, int n_vocab,
-                                     int vocab_off, int x_ld, long stream) {
+extern "C" int r4d_embed_lookup_bf16(int64_t tok, int64_t wte, int64_t x, int M, int n_embd, int n_vocab,
+                                     int vocab_off, int x_ld, int64_t stream) {
     return embed_lookup_bf16_emit(tok, wte, x, M, n_embd, n_vocab, vocab_off, x_ld, 1.0f,
                                   (RadStream)(uintptr_t)stream);
 }
@@ -1034,14 +1034,14 @@ static int embed_lookup_q_emit(const int32_t* tok, const void* wte, bool q, cons
     return rc == RAD_OK ? 0 : -4;
 }
 
-extern "C" int r4d_embed_lookup_bf16_scaled(long tok, long wte, long x, int M, int n_embd,
+extern "C" int r4d_embed_lookup_bf16_scaled(int64_t tok, int64_t wte, int64_t x, int M, int n_embd,
                                            int n_vocab, int vocab_off, int x_ld, float scale,
-                                           long stream) {
+                                           int64_t stream) {
     return embed_lookup_bf16_emit(tok, wte, x, M, n_embd, n_vocab, vocab_off, x_ld, scale,
                                   (RadStream)(uintptr_t)stream);
 }
 
-static int gather_rows_bf16_emit(long x, long idx, long y, int M, int n, int src_rows,
+static int gather_rows_bf16_emit(int64_t x, int64_t idx, int64_t y, int M, int n, int src_rows,
                                  int x_ld, int y_ld, RadStream stream, bool chain = false) {
     if (!x || !idx || !y) return -1;
     if (M <= 0 || n <= 0 || src_rows <= 0) return -2;
@@ -1054,14 +1054,14 @@ static int gather_rows_bf16_emit(long x, long idx, long y, int M, int n, int src
                     (uint32_t)x_ld, (uint32_t)y_ld) == RAD_OK ? 0 : -4;
 }
 
-extern "C" int r4d_gather_rows_bf16(long x, long idx, long y, int M, int n, int src_rows,
-                                    int x_ld, int y_ld, long stream) {
+extern "C" int r4d_gather_rows_bf16(int64_t x, int64_t idx, int64_t y, int M, int n, int src_rows,
+                                    int x_ld, int y_ld, int64_t stream) {
     return gather_rows_bf16_emit(x, idx, y, M, n, src_rows, x_ld, y_ld,
                                  (RadStream)(uintptr_t)stream);
 }
 
 /* Byte rows. `n`, `x_ld` and `y_ld` are in bytes here and divided down to uchar4 inside. */
-static int gather_rows_u8_emit(long x, long idx, long y, int M, int n, int src_rows,
+static int gather_rows_u8_emit(int64_t x, int64_t idx, int64_t y, int M, int n, int src_rows,
                                int x_ld, int y_ld, RadStream stream) {
     if (!x || !idx || !y) return -1;
     if (M <= 0 || n <= 0 || src_rows <= 0) return -2;
@@ -1074,13 +1074,13 @@ static int gather_rows_u8_emit(long x, long idx, long y, int M, int n, int src_r
                     (uint32_t)(x_ld / 4), (uint32_t)(y_ld / 4)) == RAD_OK ? 0 : -4;
 }
 
-extern "C" int r4d_gather_rows_u8(long x, long idx, long y, int M, int n, int src_rows,
-                                  int x_ld, int y_ld, long stream) {
+extern "C" int r4d_gather_rows_u8(int64_t x, int64_t idx, int64_t y, int M, int n, int src_rows,
+                                  int x_ld, int y_ld, int64_t stream) {
     return gather_rows_u8_emit(x, idx, y, M, n, src_rows, x_ld, y_ld,
                                (RadStream)(uintptr_t)stream);
 }
 
-static int scatter_rows_u8_emit(long v, long idx, long x, int M, int n, int dst_rows,
+static int scatter_rows_u8_emit(int64_t v, int64_t idx, int64_t x, int M, int n, int dst_rows,
                                 int v_ld, int x_ld, RadStream stream) {
     if (!v || !idx || !x) return -1;
     if (M <= 0 || n <= 0 || dst_rows <= 0) return -2;
@@ -1093,8 +1093,8 @@ static int scatter_rows_u8_emit(long v, long idx, long x, int M, int n, int dst_
                     (uint32_t)(v_ld / 4), (uint32_t)(x_ld / 4)) == RAD_OK ? 0 : -4;
 }
 
-extern "C" int r4d_scatter_rows_u8(long v, long idx, long x, int M, int n, int dst_rows,
-                                   int v_ld, int x_ld, long stream) {
+extern "C" int r4d_scatter_rows_u8(int64_t v, int64_t idx, int64_t x, int M, int n, int dst_rows,
+                                   int v_ld, int x_ld, int64_t stream) {
     return scatter_rows_u8_emit(v, idx, x, M, n, dst_rows, v_ld, x_ld,
                                 (RadStream)(uintptr_t)stream);
 }
@@ -1148,15 +1148,15 @@ __global__ __launch_bounds__(256) void rmsnorm_short_kernel(
 /* `chain`: the chained form, at decode heights (r4d_rad_rmsnorm passes the row's resolved
  * parameter; every other caller none). `rows_form`: the caller declared `rmsnorm_rows` and the
  * short-row form may be taken (rmsnorm_short_kernel); every other caller keeps rmsnorm_kernel. */
-static int rmsnorm_mult_launch(long x, long w, long y, int M, int n, float eps, float wadd,
-                               float mult, int w_f32, int x_ld, int y_ld, long stream,
+static int rmsnorm_mult_launch(int64_t x, int64_t w, int64_t y, int M, int n, float eps, float wadd,
+                               float mult, int w_f32, int x_ld, int y_ld, int64_t stream,
                                bool chain, bool rows_form = false);
-extern "C" int r4d_rmsnorm_mult_bf16(long x, long w, long y, int M, int n, float eps, float wadd,
-                                     float mult, int w_f32, int x_ld, int y_ld, long stream) {
+extern "C" int r4d_rmsnorm_mult_bf16(int64_t x, int64_t w, int64_t y, int M, int n, float eps, float wadd,
+                                     float mult, int w_f32, int x_ld, int y_ld, int64_t stream) {
     return rmsnorm_mult_launch(x, w, y, M, n, eps, wadd, mult, w_f32, x_ld, y_ld, stream, false);
 }
-static int rmsnorm_mult_launch(long x, long w, long y, int M, int n, float eps, float wadd,
-                               float mult, int w_f32, int x_ld, int y_ld, long stream,
+static int rmsnorm_mult_launch(int64_t x, int64_t w, int64_t y, int M, int n, float eps, float wadd,
+                               float mult, int w_f32, int x_ld, int y_ld, int64_t stream,
                                bool chain, bool rows_form) {
     if (!x || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
@@ -1204,15 +1204,15 @@ static int rmsnorm_mult_launch(long x, long w, long y, int M, int n, float eps, 
 }
 
 /* The unscaled form (mult = 1 is exact). */
-extern "C" int r4d_rmsnorm_bf16(long x, long w, long y, int M, int n, float eps, float wadd,
-                                int w_f32, int x_ld, int y_ld, long stream) {
+extern "C" int r4d_rmsnorm_bf16(int64_t x, int64_t w, int64_t y, int M, int n, float eps, float wadd,
+                                int w_f32, int x_ld, int y_ld, int64_t stream) {
     return r4d_rmsnorm_mult_bf16(x, w, y, M, n, eps, wadd, 1.0f, w_f32, x_ld, y_ld, stream);
 }
 
 // The weightless norm. Unlike rmsnorm it is not templated on width: rmsnorm's width is pinned to
 // match the fused rmsnorm_quant_fp8, and rmsnorm_p has no fused counterpart, so it uses kThreads.
-extern "C" int r4d_rmsnorm_p_bf16(long x, long y, int M, int n, float eps,
-                                  int x_ld, int y_ld, long stream) {
+extern "C" int r4d_rmsnorm_p_bf16(int64_t x, int64_t y, int M, int n, float eps,
+                                  int x_ld, int y_ld, int64_t stream) {
     if (!x || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (!x_ld) x_ld = n;
@@ -1226,8 +1226,8 @@ extern "C" int r4d_rmsnorm_p_bf16(long x, long y, int M, int n, float eps,
 
 // `op` is 0 for a sum, 1 for a product. `b_ld` 0 broadcasts one row of n down the rows; -1 is a
 // one-element b, broadcast as a scalar.
-static int binary_bf16_emit(long a, long b, long y, int M, int n, int op, int a_ld, int b_ld,
-                            int y_ld, long stream, bool chain) {
+static int binary_bf16_emit(int64_t a, int64_t b, int64_t y, int M, int n, int op, int a_ld, int b_ld,
+                            int y_ld, int64_t stream, bool chain) {
     if (!a || !b || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (!a_ld) a_ld = n;
@@ -1244,12 +1244,12 @@ static int binary_bf16_emit(long a, long b, long y, int M, int n, int op, int a_
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_binary_bf16(long a, long b, long y, int M, int n, int op,
-                               int a_ld, int b_ld, int y_ld, long stream) {
+extern "C" int r4d_binary_bf16(int64_t a, int64_t b, int64_t y, int M, int n, int op,
+                               int a_ld, int b_ld, int y_ld, int64_t stream) {
     return binary_bf16_emit(a, b, y, M, n, op, a_ld, b_ld, y_ld, stream, false);
 }
 
-static int sigmoid_emit(long x, long y, int M, int n, int x_ld, int y_ld, long stream, bool chain) {
+static int sigmoid_emit(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream, bool chain) {
     if (!x || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (!x_ld) x_ld = n;
@@ -1264,7 +1264,7 @@ static int sigmoid_emit(long x, long y, int M, int n, int x_ld, int y_ld, long s
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_sigmoid_bf16(long x, long y, int M, int n, int x_ld, int y_ld, long stream) {
+extern "C" int r4d_sigmoid_bf16(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream) {
     return sigmoid_emit(x, y, M, n, x_ld, y_ld, stream, false);
 }
 
@@ -1287,7 +1287,7 @@ static inline uint16_t f32_to_bf16_host(float f) {
     return (uint16_t)((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
 }
 
-extern "C" int r4d_fill_bf16(long y, int M, int n, int y_ld, float value, long stream) {
+extern "C" int r4d_fill_bf16(int64_t y, int M, int n, int y_ld, float value, int64_t stream) {
     if (!y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (!y_ld) y_ld = n;
@@ -1297,7 +1297,7 @@ extern "C" int r4d_fill_bf16(long y, int M, int n, int y_ld, float value, long s
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_fill_f32(long y, int M, int n, int y_ld, float value, long stream) {
+extern "C" int r4d_fill_f32(int64_t y, int M, int n, int y_ld, float value, int64_t stream) {
     if (!y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (!y_ld) y_ld = n;
@@ -1309,8 +1309,8 @@ extern "C" int r4d_fill_f32(long y, int M, int n, int y_ld, float value, long st
 }
 
 /* `chain`: the chained form (the plugin entry, where the row resolved with `chain`). */
-static int logit_softcap_bf16_emit(long x, long y, int M, int n, float cap,
-                                   int x_ld, int y_ld, long stream, bool chain) {
+static int logit_softcap_bf16_emit(int64_t x, int64_t y, int M, int n, float cap,
+                                   int x_ld, int y_ld, int64_t stream, bool chain) {
     if (!x || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (!(cap > 0.0f)) return -3;
@@ -1325,13 +1325,13 @@ static int logit_softcap_bf16_emit(long x, long y, int M, int n, float cap,
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_logit_softcap_bf16(long x, long y, int M, int n, float cap,
-                                      int x_ld, int y_ld, long stream) {
+extern "C" int r4d_logit_softcap_bf16(int64_t x, int64_t y, int M, int n, float cap,
+                                      int x_ld, int y_ld, int64_t stream) {
     return logit_softcap_bf16_emit(x, y, M, n, cap, x_ld, y_ld, stream, false);
 }
 
-static int logit_softcap_f32_emit(long x, long y, int M, int n, float cap,
-                                  int x_ld, int y_ld, long stream, bool chain) {
+static int logit_softcap_f32_emit(int64_t x, int64_t y, int M, int n, float cap,
+                                  int x_ld, int y_ld, int64_t stream, bool chain) {
     if (!x || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (!(cap > 0.0f)) return -3;
@@ -1346,13 +1346,13 @@ static int logit_softcap_f32_emit(long x, long y, int M, int n, float cap,
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_logit_softcap_f32(long x, long y, int M, int n, float cap,
-                                     int x_ld, int y_ld, long stream) {
+extern "C" int r4d_logit_softcap_f32(int64_t x, int64_t y, int M, int n, float cap,
+                                     int x_ld, int y_ld, int64_t stream) {
     return logit_softcap_f32_emit(x, y, M, n, cap, x_ld, y_ld, stream, false);
 }
 
-extern "C" int r4d_scale_bf16(long x, long s, uint32_t s_dt, long y, int M, int n,
-                              int x_ld, int y_ld, long stream) {
+extern "C" int r4d_scale_bf16(int64_t x, int64_t s, uint32_t s_dt, int64_t y, int M, int n,
+                              int x_ld, int y_ld, int64_t stream) {
     if (!x || !s || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
     if (s_dt != RAD_F32 && s_dt != RAD_BF16) return -3;
@@ -1365,7 +1365,7 @@ extern "C" int r4d_scale_bf16(long x, long s, uint32_t s_dt, long y, int M, int 
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-static int silu_mul_emit(long gu, long y, int M, int n, int gu_ld, int y_ld, long stream,
+static int silu_mul_emit(int64_t gu, int64_t y, int M, int n, int gu_ld, int y_ld, int64_t stream,
                          bool chain) {
     if (!gu || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
@@ -1382,13 +1382,13 @@ static int silu_mul_emit(long gu, long y, int M, int n, int gu_ld, int y_ld, lon
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_silu_mul_bf16(long gu, long y, int M, int n, int gu_ld, int y_ld, long stream) {
+extern "C" int r4d_silu_mul_bf16(int64_t gu, int64_t y, int M, int n, int gu_ld, int y_ld, int64_t stream) {
     return silu_mul_emit(gu, y, M, n, gu_ld, y_ld, stream, false);
 }
 
 // GELU-gated product, the gemma FFN activation. Same shape and gate order as silu_mul; tanh GELU to
 // match ref_gelu_mul's act_gelu_tanh.
-static int gelu_mul_emit(long gu, long y, int M, int n, int gu_ld, int y_ld, long stream,
+static int gelu_mul_emit(int64_t gu, int64_t y, int M, int n, int gu_ld, int y_ld, int64_t stream,
                          bool chain) {
     if (!gu || !y) return -1;
     if (M <= 0 || n <= 0) return -2;
@@ -1404,15 +1404,15 @@ static int gelu_mul_emit(long gu, long y, int M, int n, int gu_ld, int y_ld, lon
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_gelu_mul_bf16(long gu, long y, int M, int n, int gu_ld, int y_ld, long stream) {
+extern "C" int r4d_gelu_mul_bf16(int64_t gu, int64_t y, int M, int n, int gu_ld, int y_ld, int64_t stream) {
     return gelu_mul_emit(gu, y, M, n, gu_ld, y_ld, stream, false);
 }
 
 // `n_rope_heads` is n_head + n_head_kv: the Q heads and the K heads of a fused projection, or just
 // the one buffer's heads when q and k are separate tensors (which is what the gated block does).
-extern "C" int r4d_rope_bf16(long qkv, long pos, int M, int head_dim, int n_rope_heads,
+extern "C" int r4d_rope_bf16(int64_t qkv, int64_t pos, int M, int head_dim, int n_rope_heads,
                              int rot, int gptj, float theta, float rscale, int row_pitch,
-                             long stream) {
+                             int64_t stream) {
     return r4d_rope_mc_bf16(qkv, pos, M, head_dim, n_rope_heads, rot, rot, gptj, theta, rscale,
                             row_pitch, 0, nullptr, 0, 0, stream);
 }
@@ -1421,9 +1421,9 @@ extern "C" int r4d_rope_bf16(long qkv, long pos, int M, int head_dim, int n_rope
 // returns the frequency unchanged and no magnitude is applied), and so is `l3` with factor 0 (Llama
 // 3's scaling, after YaRN's, which no caller combines with it). `den` is the ladder width (`rot`
 // for `rotary`, `head_dim` for `head`); the plain entry passes `rot`.
-static int rope_launch(long qkv, long pos, int M, int head_dim, int n_rope_heads, int rot, int den,
+static int rope_launch(int64_t qkv, int64_t pos, int M, int head_dim, int n_rope_heads, int rot, int den,
                        int gptj, float theta, float rscale, int row_pitch, int mode,
-                       const int* sec, int n_sec, int plane, RadYarn yarn, long stream,
+                       const int* sec, int n_sec, int plane, RadYarn yarn, int64_t stream,
                        int nfreq = -1, RadLlama3 l3 = RadLlama3{}, bool rows_form = false,
                        bool chain = false) {
     if (!qkv || !pos) return -1;
@@ -1462,16 +1462,16 @@ static int rope_launch(long qkv, long pos, int M, int head_dim, int n_rope_heads
 
 // The multi-component form: `mode` 2 mrope, 3 imrope, 4 axial, `sec[0..n_sec)` the sections and
 // `plane` the component pitch of `pos`; plane 0 is the one-component rotary above.
-extern "C" int r4d_rope_mc_bf16(long qkv, long pos, int M, int head_dim, int n_rope_heads,
+extern "C" int r4d_rope_mc_bf16(int64_t qkv, int64_t pos, int M, int head_dim, int n_rope_heads,
                                 int rot, int den, int gptj, float theta, float rscale,
                                 int row_pitch, int mode, const int* sec, int n_sec, int plane,
-                                long stream) {
+                                int64_t stream) {
     return rope_launch(qkv, pos, M, head_dim, n_rope_heads, rot, den, gptj, theta, rscale,
                        row_pitch, mode, sec, n_sec, plane, RadYarn{}, stream);
 }
 
-static int kv_store_emit(long k, long v, long slot, long kv, int M, int head_dim, int kv_heads,
-                         int block_size, int n_blocks, int k_ld, int v_ld, long stream,
+static int kv_store_emit(int64_t k, int64_t v, int64_t slot, int64_t kv, int M, int head_dim, int kv_heads,
+                         int block_size, int n_blocks, int k_ld, int v_ld, int64_t stream,
                          bool chain) {
     if (!k || !v || !slot || !kv) return -1;
     if (M <= 0 || head_dim <= 0 || kv_heads <= 0 || block_size <= 0 || n_blocks <= 0) return -2;
@@ -1489,9 +1489,9 @@ static int kv_store_emit(long k, long v, long slot, long kv, int M, int head_dim
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_kv_store_bf16(long k, long v, long slot, long kv, int M, int head_dim,
+extern "C" int r4d_kv_store_bf16(int64_t k, int64_t v, int64_t slot, int64_t kv, int M, int head_dim,
                                  int kv_heads, int block_size, int n_blocks,
-                                 int k_ld, int v_ld, long stream) {
+                                 int k_ld, int v_ld, int64_t stream) {
     return kv_store_emit(k, v, slot, kv, M, head_dim, kv_heads, block_size, n_blocks, k_ld, v_ld,
                          stream, false);
 }
@@ -1499,7 +1499,7 @@ extern "C" int r4d_kv_store_bf16(long k, long v, long slot, long kv, int M, int 
 // bf16 k and v in, E4M3 cache out. `k_scale` and `v_scale` are the reader's descales, so this
 // divides by them; 1.0 is the vLLM default and what the attention kernels assume when their
 // descale pointers are null.
-static int kv_store_fp8_emit(long k, long v, long slot, long kv, int M, int head_dim,
+static int kv_store_fp8_emit(int64_t k, int64_t v, int64_t slot, int64_t kv, int M, int head_dim,
                              int kv_heads, int block_size, int n_blocks,
                              int k_ld, int v_ld, float k_scale, float v_scale,
                              RadStream stream) {
@@ -1517,9 +1517,9 @@ static int kv_store_fp8_emit(long k, long v, long slot, long kv, int M, int head
                     1.0f / k_scale, 1.0f / v_scale) == RAD_OK ? 0 : -4;
 }
 
-extern "C" int r4d_kv_store_fp8(long k, long v, long slot, long kv, int M, int head_dim,
+extern "C" int r4d_kv_store_fp8(int64_t k, int64_t v, int64_t slot, int64_t kv, int M, int head_dim,
                                 int kv_heads, int block_size, int n_blocks,
-                                int k_ld, int v_ld, float k_scale, float v_scale, long stream) {
+                                int k_ld, int v_ld, float k_scale, float v_scale, int64_t stream) {
     return kv_store_fp8_emit(k, v, slot, kv, M, head_dim, kv_heads, block_size, n_blocks,
                              k_ld, v_ld, k_scale, v_scale, (RadStream)(uintptr_t)stream);
 }
@@ -1683,8 +1683,8 @@ __global__ __launch_bounds__(kThreads) void logits_gemm_cols_kernel(
 //   a  [M][K]       bf16, `a_ld` elements a row (0 = K)
 //   w  [N][K]       bf16, tight
 //   c  [M][N]       f32,  `c_ld` elements a row (0 = N)
-extern "C" int r4d_logits_gemm_bf16(long a, long w, long c, int M, int K, int N,
-                                    int a_ld, int c_ld, long stream) {
+extern "C" int r4d_logits_gemm_bf16(int64_t a, int64_t w, int64_t c, int M, int K, int N,
+                                    int a_ld, int c_ld, int64_t stream) {
     if (!a || !w || !c) return -1;
     if (M <= 0 || K <= 0 || N <= 0) return -2;
     if (K % (int)kLgVec) return -3;      // a thread owns eight columns; see the kernel
@@ -1697,8 +1697,8 @@ extern "C" int r4d_logits_gemm_bf16(long a, long w, long c, int M, int K, int N,
 }
 
 // The column form; n_embd must be 4096 and an activation row whole 16 bytes.
-extern "C" int r4d_logits_gemm_bf16_cols(long a, long w, long c, int M, int K, int N, int a_ld,
-                                         int c_ld, long stream) {
+extern "C" int r4d_logits_gemm_bf16_cols(int64_t a, int64_t w, int64_t c, int M, int K, int N, int a_ld,
+                                         int c_ld, int64_t stream) {
     if (!a || !w || !c) return -1;
     if (M <= 0 || N <= 0) return -2;
     if (!a_ld) a_ld = K;
@@ -1940,8 +1940,16 @@ extern "C" int r4d_rad_cast(const RadArgs* a, RadStream s) {
      * while the source holds the live rows, so the source need only have at least as many. */
     if (M <= 0 || Mx < M) return R4D_NO(RAD_E_SHAPE);
 
+#if defined(R4D_PROFILE_QWEN35_DENSE_TP1)
+    // TP1 taps still need the strided copy. This is the same runtime operation as
+    // r4d_p2p_copy2d, without linking the multi-rank all-reduce unit that owns it.
+    return hipMemcpy2DAsync(y->data, size_t(y_ld * es), x->data, size_t(x_ld * es),
+                            size_t(n * es), size_t(M), hipMemcpyDeviceToDevice,
+                            (hipStream_t)s) == hipSuccess ? RAD_OK : RAD_E_DEVICE;
+#else
     return r4d_p2p_copy2d(r4d_addr(y), r4d_addr(x), y_ld * es, x_ld * es, n * es, M,
-                          (long)(uintptr_t)s) == 0 ? RAD_OK : RAD_E_DEVICE;
+                          (int64_t)(uintptr_t)s) == 0 ? RAD_OK : RAD_E_DEVICE;
+#endif
 }
 
 /* ------------------------------------------------------------------ rmsnorm */
@@ -1994,7 +2002,7 @@ static int rmsnorm_emit(const RadArgs* a, RadStream s, bool rows_form) {
         return rmsnorm_mult_launch(r4d_addr(x), 0, r4d_addr(y), (int)M, (int)n,
                                 (float)r4d_getf(a, "eps", 1e-6), 0.0f,
                                 (float)r4d_getf(a, "mult", 1.0), 0, (int)x_ld, (int)y_ld,
-                                (long)(uintptr_t)s, r4d_geti_or(a, "chain", 0) != 0) == 0
+                                (int64_t)(uintptr_t)s, r4d_geti_or(a, "chain", 0) != 0) == 0
                    ? RAD_OK : RAD_E_DEVICE;
     }
     if (!r4d_contig(w)) return R4D_NO(RAD_E_STRIDE);
@@ -2019,7 +2027,7 @@ static int rmsnorm_emit(const RadArgs* a, RadStream s, bool rows_form) {
                              (int)y_ld, s);
     return rmsnorm_mult_launch(r4d_addr(x), r4d_addr(w), r4d_addr(y), (int)M, (int)n, eps, wadd,
                             (float)r4d_getf(a, "mult", 1.0),
-                            w_f32, (int)x_ld, (int)y_ld, (long)(uintptr_t)s,
+                            w_f32, (int)x_ld, (int)y_ld, (int64_t)(uintptr_t)s,
                             r4d_geti_or(a, "chain", 0) != 0, rows_form) == 0
                ? RAD_OK : RAD_E_DEVICE;
 }
@@ -2108,7 +2116,7 @@ extern "C" int r4d_rad_rmsnorm_p(const RadArgs* a, RadStream s) {
 
     const float eps = (float)r4d_getf(a, "eps", 1e-6);
     const int rc = r4d_rmsnorm_p_bf16(r4d_addr(x), r4d_addr(y), (int)M, (int)n, eps,
-                                      (int)x_ld, (int)y_ld, (long)(uintptr_t)s);
+                                      (int)x_ld, (int)y_ld, (int64_t)(uintptr_t)s);
     return rc == 0 ? RAD_OK : RAD_E_DEVICE;
 }
 
@@ -2168,7 +2176,7 @@ static int binary(const RadArgs* a, int mul, RadStream s) {
         return hipGetLastError() == hipSuccess ? RAD_OK : RAD_E_DEVICE;
     }
     return binary_bf16_emit(r4d_addr(A), r4d_addr(B), r4d_addr(Y), (int)M, (int)n, mul,
-                            (int)a_ld, (int)b_ld, (int)y_ld, (long)(uintptr_t)s,
+                            (int)a_ld, (int)b_ld, (int)y_ld, (int64_t)(uintptr_t)s,
                             r4d_geti_or(a, "chain", 0) != 0 && M <= 64) == 0 ? RAD_OK
                                                                              : RAD_E_DEVICE;
 }
@@ -2226,7 +2234,7 @@ extern "C" int r4d_rad_mul_weight(const RadArgs* a, RadStream s) {
     }
     return r4d_binary_bf16(r4d_addr(X), r4d_addr(W), r4d_addr(Y), (int)M, (int)n, 1,
                            (int)x_ld, (int)w_ld, (int)y_ld,
-                           (long)(uintptr_t)s) == 0 ? RAD_OK : RAD_E_DEVICE;
+                           (int64_t)(uintptr_t)s) == 0 ? RAD_OK : RAD_E_DEVICE;
 }
 
 /* ------------------------------------------------------------------ sigmoid */
@@ -2249,7 +2257,7 @@ extern "C" int r4d_rad_sigmoid(const RadArgs* a, RadStream s) {
     if (M <= 0 || My < M) return R4D_NO(RAD_E_SHAPE);
 
     return sigmoid_emit(r4d_addr(x), r4d_addr(y), (int)M, (int)n, (int)x_ld, (int)y_ld,
-                        (long)(uintptr_t)s, r4d_geti_or(a, "chain", 0) != 0 && M <= 64) == 0
+                        (int64_t)(uintptr_t)s, r4d_geti_or(a, "chain", 0) != 0 && M <= 64) == 0
         ? RAD_OK
         : RAD_E_DEVICE;
 }
@@ -2268,7 +2276,7 @@ extern "C" int r4d_rad_fill(const RadArgs* a, RadStream s) {
     if (M <= 0) return R4D_NO(RAD_E_SHAPE);
     const double v = r4d_getf(a, "value", 0.0);
     const int e = (y->dtype == RAD_F32 ? r4d_fill_f32 : r4d_fill_bf16)(
-        r4d_addr(y), (int)M, (int)n, (int)y_ld, (float)v, (long)(uintptr_t)s);
+        r4d_addr(y), (int)M, (int)n, (int)y_ld, (float)v, (int64_t)(uintptr_t)s);
     return e == 0 ? RAD_OK : RAD_E_DEVICE;
 }
 
@@ -2301,9 +2309,9 @@ extern "C" int r4d_rad_logit_softcap(const RadArgs* a, RadStream s) {
     const bool ch = r4d_geti_or(a, "chain", 0) != 0 && M <= 64;
     const int rc = leg_bf16
         ? logit_softcap_bf16_emit(r4d_addr(x), r4d_addr(y), (int)M, (int)n, cap,
-                                  (int)x_ld, (int)y_ld, (long)(uintptr_t)s, ch)
+                                  (int)x_ld, (int)y_ld, (int64_t)(uintptr_t)s, ch)
         : logit_softcap_f32_emit(r4d_addr(x), r4d_addr(y), (int)M, (int)n, cap,
-                                 (int)x_ld, (int)y_ld, (long)(uintptr_t)s, ch);
+                                 (int)x_ld, (int)y_ld, (int64_t)(uintptr_t)s, ch);
     return rc == 0 ? RAD_OK : RAD_E_DEVICE;
 }
 
@@ -2333,7 +2341,7 @@ extern "C" int r4d_rad_scale(const RadArgs* a, RadStream s) {
 
     return r4d_scale_bf16(r4d_addr(x), r4d_addr(sc), sc->dtype, r4d_addr(y), (int)M, (int)n,
                           (int)x_ld, (int)y_ld,
-                          (long)(uintptr_t)s) == 0 ? RAD_OK : RAD_E_DEVICE;
+                          (int64_t)(uintptr_t)s) == 0 ? RAD_OK : RAD_E_DEVICE;
 }
 
 /* ------------------------------------------------------------------ silu_mul */
@@ -2354,7 +2362,7 @@ extern "C" int r4d_rad_silu_mul(const RadArgs* a, RadStream s) {
     if (M <= 0 || Mg < M) return R4D_NO(RAD_E_SHAPE);
 
     return silu_mul_emit(r4d_addr(gu), r4d_addr(y), (int)M, (int)n, (int)gu_ld, (int)y_ld,
-                         (long)(uintptr_t)s,
+                         (int64_t)(uintptr_t)s,
                          r4d_geti_or(a, "chain", 0) != 0 && M <= 1024) == 0 ? RAD_OK
                                                                             : RAD_E_DEVICE;
 }
@@ -2377,7 +2385,7 @@ extern "C" int r4d_rad_gelu_mul(const RadArgs* a, RadStream s) {
     if (M <= 0 || Mg < M) return R4D_NO(RAD_E_SHAPE);
 
     const int rc = gelu_mul_emit(r4d_addr(gu), r4d_addr(y), (int)M, (int)n, (int)gu_ld, (int)y_ld,
-                                 (long)(uintptr_t)s, r4d_geti_or(a, "chain", 0) != 0 && M <= 64);
+                                 (int64_t)(uintptr_t)s, r4d_geti_or(a, "chain", 0) != 0 && M <= 64);
     return rc == 0 ? RAD_OK : RAD_E_DEVICE;
 }
 
@@ -2430,7 +2438,7 @@ static int rope_emit(const RadArgs* a, RadStream s, bool rows_form) {
     int sec[3] = { 0, 0, 0 }, n_sec = 0;
     for (const char* v = r4d_gets(a, "sections"); v && *v;) {
         char* e = nullptr;
-        const long x = std::strtol(v, &e, 10);
+        const int64_t x = std::strtol(v, &e, 10);
         if (e == v) break;
         if (x <= 0 || n_sec >= 3) return R4D_NO(RAD_E_SHAPE);
         sec[n_sec++] = (int)x;
@@ -2472,7 +2480,7 @@ static int rope_emit(const RadArgs* a, RadStream s, bool rows_form) {
     if (den == head_dim && rot < head_dim && !multi && !gptj && mc == 0) rot_l = head_dim;
     return rope_launch(r4d_addr(qkv), r4d_addr(pos), (int)Mp, (int)head_dim,
                        (int)(n_head + n_head_kv), (int)rot_l, (int)den, gptj, theta, rscale,
-                       (int)pitch, mc, sec, n_sec, plane, yarn, (long)(uintptr_t)s,
+                       (int)pitch, mc, sec, n_sec, plane, yarn, (int64_t)(uintptr_t)s,
                        (int)nfreq, l3, rows_form, r4d_geti_or(a, "chain", 0) != 0 && Mp <= 64) == 0
         ? RAD_OK
         : RAD_E_DEVICE;
@@ -2541,7 +2549,7 @@ extern "C" int r4d_rad_kv_store(const RadArgs* a, RadStream s) {
 
     return kv_store_emit(r4d_addr(g.k), r4d_addr(g.v), r4d_addr(g.sm), r4d_addr(g.kv),
                          (int)g.T, (int)g.head_dim, (int)g.kv_heads, (int)g.block_size,
-                         (int)g.n_blocks, (int)g.k_ld, (int)g.v_ld, (long)(uintptr_t)s,
+                         (int)g.n_blocks, (int)g.k_ld, (int)g.v_ld, (int64_t)(uintptr_t)s,
                          r4d_geti_or(a, "chain", 0) != 0 && g.T <= 64) == 0 ? RAD_OK
                                                                            : RAD_E_DEVICE;
 }
@@ -2710,7 +2718,7 @@ extern "C" int r4d_rad_logits_gemm(const RadArgs* a, RadStream s) {
 
     return r4d_logits_gemm_bf16(r4d_addr(x), r4d_addr(w), r4d_addr(y), (int)M, (int)n_embd,
                                 (int)n_vocab, (int)x_ld, (int)y_ld,
-                                (long)(uintptr_t)s) == 0 ? RAD_OK : RAD_E_DEVICE;
+                                (int64_t)(uintptr_t)s) == 0 ? RAD_OK : RAD_E_DEVICE;
 }
 
 /* logits_gemm_bf16_cols: the operands and checks above, then the column form at the n_embd of its
@@ -2738,5 +2746,5 @@ extern "C" int r4d_rad_logits_gemm_cols(const RadArgs* a, RadStream s) {
         return R4D_NO(RAD_E_ALIGN);
     return r4d_logits_gemm_bf16_cols(r4d_addr(x), r4d_addr(w), r4d_addr(y), (int)M, (int)n_embd,
                                      (int)n_vocab, (int)x_ld, (int)y_ld,
-                                     (long)(uintptr_t)s) == 0 ? RAD_OK : RAD_E_DEVICE;
+                                     (int64_t)(uintptr_t)s) == 0 ? RAD_OK : RAD_E_DEVICE;
 }

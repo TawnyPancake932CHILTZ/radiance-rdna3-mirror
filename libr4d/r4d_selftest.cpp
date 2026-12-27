@@ -751,7 +751,7 @@ static std::vector<int32_t> iota_i32(int64_t n) {
  * R4D_PERF_POINTS when an axis needs the whole ladder. */
 static const size_t kPerfCap = [] {
     const char* e = std::getenv("R4D_PERF_POINTS");
-    const long v = (e && *e) ? std::strtol(e, nullptr, 10) : 0;
+    const int64_t v = (e && *e) ? std::strtol(e, nullptr, 10) : 0;
     return (size_t)(v > 0 ? v : 64);
 }();
 
@@ -13761,7 +13761,7 @@ Ref select_ref(const Opd& q, const Opd& k, const Opd* v, const Geo& g, int64_t n
             std::stable_sort(idx.begin(), idx.end(), [&](int a, int b) { return s[a] > s[b]; });
             idx.resize((size_t)f.k);
             std::sort(idx.begin(), idx.end());
-            std::copy(idx.begin(), idx.end(), f.sel.begin() + (long)(((size_t)h * N + (size_t)i) * f.k));
+            std::copy(idx.begin(), idx.end(), f.sel.begin() + (int64_t)(((size_t)h * N + (size_t)i) * f.k));
         }
     if (!v) return f;
     const std::vector<float> vm = means(*v, g, nh);
@@ -17714,7 +17714,7 @@ static void dsa_score_check(const Plugin& pl, int64_t rows, int64_t blocks, bool
     float max_error = 0;
     for (int64_t r = 0; r < rows; ++r)
         for (int64_t b = 0; b < blocks; ++b) {
-            const long off = r * out.stride[0] + b;
+            const int64_t off = r * out.stride[0] + b;
             const float want = ((float*)out.data)[off], actual = ((float*)(got.data() + 128))[off];
             const float error = std::fabs(actual - want);
             matches = matches && (actual == want || (std::isfinite(actual) && std::isfinite(want) &&
@@ -17834,7 +17834,7 @@ static void mla_project_check(const Plugin& pl, int64_t rows, int64_t heads, con
             for (int64_t r = 0; r < t.shape[0]; ++r)
                 for (int64_t h = 0; h < (t.rank == 3 ? heads : 1); ++h)
                     for (int64_t d = 0; d < t.shape[t.rank - 1]; ++d) {
-                        const long off = r * t.stride[0] + (t.rank == 3 ? h * t.stride[1] : 0) + d;
+                        const int64_t off = r * t.stride[0] + (t.rank == 3 ? h * t.stride[1] : 0) + d;
                         const float v =
                             (float)((int)(st_mix32((uint32_t)(r * 7919 + h * 1031 + d + i * 271)) %
                                           2001) -
@@ -17881,7 +17881,7 @@ static void mla_project_check(const Plugin& pl, int64_t rows, int64_t heads, con
             for (int64_t r = 0; r < rows; ++r)
                 for (int64_t h = 0; h < heads; ++h)
                     for (int64_t d = 0; d < t.shape[2]; ++d) {
-                        const long off = r * t.stride[0] + h * t.stride[1] + d;
+                        const int64_t off = r * t.stride[0] + h * t.stride[1] + d;
                         const float want = h_bf16(((uint16_t*)t.data)[off]),
                                     actual = h_bf16(((uint16_t*)(got.data() + 128))[off]);
                         const float error = std::fabs(actual - want);
@@ -18038,7 +18038,7 @@ static void mla_paged_check(const Plugin& pl, std::vector<int64_t> qlen, std::ve
         for (int64_t r = 0; r < M; ++r)
             for (int64_t h = 0; h < heads; ++h)
                 for (int64_t d = 0; d < L; ++d) {
-                    const long off = r * t.stride[0] + h * t.stride[1] + d;
+                    const int64_t off = r * t.stride[0] + h * t.stride[1] + d;
                     const float want = h_bf16(((uint16_t*)t.data)[off]),
                                 actual = h_bf16(((uint16_t*)(got.data() + 128))[off]);
                     const float error = std::fabs(actual - want);
@@ -18225,7 +18225,7 @@ static void mla_check(const Plugin& pl, int64_t rows, int64_t heads, int64_t blo
                 for (int64_t a1 = 0; a1 < n1; ++a1)
                     for (int64_t a2 = 0; a2 < n2; ++a2)
                         for (int64_t a3 = 0; a3 < n3; ++a3) {
-                            const long off = r * t.stride[0] + a1 * t.stride[1] + a2 * t.stride[2] +
+                            const int64_t off = r * t.stride[0] + a1 * t.stride[1] + a2 * t.stride[2] +
                                              a3 * t.stride[3];
                             const float v =
                                 (float)((int)(st_mix32((uint32_t)(((r * n1 + a1) * n2 + a2) * n3 +
@@ -18330,7 +18330,7 @@ static void mla_check(const Plugin& pl, int64_t rows, int64_t heads, int64_t blo
         for (int64_t r = 0; r < rows; ++r)
             for (int64_t h = 0; h < heads; ++h)
                 for (int64_t d = 0; d < 512; ++d) {
-                    const long off = r * out.stride[0] + h * out.stride[1] + d;
+                    const int64_t off = r * out.stride[0] + h * out.stride[1] + d;
                     const float want = h_bf16(((uint16_t*)out.data)[off]),
                                 actual = h_bf16(((uint16_t*)(got.data() + 128))[off]);
                     const float error = std::fabs(actual - want);
@@ -23816,7 +23816,7 @@ static void qsa_work_case(const Plugin& pl) {
         if (gnc[(size_t)s] != w2) nc_ok = false;
     }
     bool page_ok = true, pos_ok = true, key_ok = true, pad_ok = true;
-    long from_tail = 0, ring_differs = 0;
+    int64_t from_tail = 0, ring_differs = 0;
     for (int64_t w = 0; w < W_; ++w) {
         if (w >= (int64_t)want.size()) { if (gp[(size_t)w] != -1) pad_ok = false; continue; }
         const int64_t s = want[(size_t)w].s, b = want[(size_t)w].b;
@@ -23863,7 +23863,7 @@ static void qsa_work_case(const Plugin& pl) {
     st_stream_sync(nullptr);
     std::vector<int32_t> g3((size_t)W_ * 3);
     st_memcpy(g3.data(), d_b3, g3.size() * 4, hipMemcpyDeviceToHost);
-    long mc_text = 0;
+    int64_t mc_text = 0;
     for (int64_t w = 0; w < W_ && mc_ok; ++w) {
         for (int c = 0; c < 3; ++c) {
             int32_t e = 0;
@@ -23990,7 +23990,7 @@ static void qsa_tail_store_case(const Plugin& pl) {
         st_memcpy(got[pass].data(), d_tl, got[pass].size() * 2, hipMemcpyDeviceToHost);
     }
 
-    long kept = 0, kept_want = 0;
+    int64_t kept = 0, kept_want = 0;
     for (size_t i = 0; i < pre.size(); i += (size_t)n) {
         if (got[0][i] == pre[i]) ++kept;
         if (want[i] == pre[i]) ++kept_want;
@@ -25601,7 +25601,7 @@ static void qsa_select_split_one(const Plugin& pl, const char* what, int64_t S, 
     /* A set comparison beside the byte one: a wrong set is a wrong selection, while a right set in
      * another order changes only the attention's summation order. */
     bool set_ok = true;
-    long slots = 0;
+    int64_t slots = 0;
     long long first = -1;
     for (int64_t m = 0; m < M; ++m) {
         std::vector<int32_t> A(se[0].begin() + (size_t)(m * (topk + 1)),
@@ -25892,7 +25892,7 @@ static void qsa_score_case(const Plugin& pl) {
         }
         return den > 0.0 ? std::sqrt(num / den) : -1.0;
     };
-    long pad = 0, pad_ninf = 0;
+    int64_t pad = 0, pad_ninf = 0;
     for (size_t i = 0; i < want.size(); ++i)
         if (want[i] <= -1e29) { ++pad; if (got[i] < -1e30f) ++pad_ninf; }
 
@@ -25983,7 +25983,7 @@ static void qsa_score_rows_case(const Plugin& pl) {
     st_memcpy(got.data(), d_o, got.size() * 4, hipMemcpyDeviceToHost);
 
     double num = 0.0, den = 0.0, cnum = 0.0;
-    long pad = 0, pad_ninf = 0, past = 0, past_kept = 0;
+    int64_t pad = 0, pad_ninf = 0, past = 0, past_kept = 0;
     for (int64_t sq = 0; sq < S; ++sq)
         for (int64_t m = cuh[(size_t)sq]; m < cuh[(size_t)(sq + 1)]; ++m)
             for (int64_t b = 0; b < nb; ++b) {
@@ -26129,7 +26129,7 @@ static void qsa_block_key_case(const Plugin& pl) {
     st_stream_sync(nullptr);
     std::vector<uint16_t> got2((size_t)(store * n));
     st_memcpy(got2.data(), d_o2, got2.size() * 2, hipMemcpyDeviceToHost);
-    long untouched = 0;
+    int64_t untouched = 0;
     for (int64_t b = 0; b < M && scatter_ok; ++b) {
         if (pg[(size_t)b] < 0) continue;
         for (int64_t d = 0; d < n; ++d)
@@ -28223,9 +28223,9 @@ static void ar8_perf(const Plugin& pl, int64_t numel, int iters, const char* dty
         const int64_t n16 = n * esz / 16;
         std::printf("  numel %lld (%.0f KiB, %lld 16-byte words)\n", (long long)n, bytes / 1024.0,
                     (long long)n16);
-        long off[W + 1];
+        int64_t off[W + 1];
         const bool wtd = weighted && n >= ScopedAr8::cur.weights_min;
-        const int64_t sh_max = r4d_ar_shard_table((long)n16, W, wtd ? wts : nullptr, off);
+        const int64_t sh_max = r4d_ar_shard_table((int64_t)n16, W, wtd ? wts : nullptr, off);
         std::string shards;
         for (int r = 0; r < W; ++r) shards += fmt(" %ld", off[r + 1] - off[r]);
         std::printf("    two-shot shard words by rank:%s\n", shards.c_str());

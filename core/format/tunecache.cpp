@@ -3,6 +3,7 @@
  */
 #include "tunecache.h"
 
+#include <fstream>
 #include <cstdlib>
 #include <algorithm>
 #include <cerrno>
@@ -12,7 +13,16 @@
 #include <ctime>
 #include <sys/stat.h>
 #include <sys/types.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <io.h>
+#include <direct.h>
+#include <filesystem>
+#else
 #include <unistd.h>
+#endif
 
 namespace rad {
 
@@ -43,7 +53,11 @@ std::string TuneCache::path_for(const std::string& home, const std::string& mach
 std::string TuneCache::now_iso8601() {
     time_t t = ::time(nullptr);
     struct tm g{};
+#ifdef _WIN32
+    ::gmtime_s(&g, &t);
+#else
     ::gmtime_r(&t, &g);
+#endif
     char buf[32];
     ::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &g);
     return buf;
@@ -129,7 +143,7 @@ int TuneCache::load(const std::string& home, const std::string& machine) {
     machine_ = machine;
 
     const std::string path = path_for(home, machine);
-    FILE* f = ::fopen(path.c_str(), "rb");
+    std::ifstream f(path, std::ios::binary);
     if (!f) {
         /* No cache is normal on a fresh install: every axis has a default. */
         if (errno == ENOENT) return RAD_OK;
@@ -139,15 +153,13 @@ int TuneCache::load(const std::string& home, const std::string& machine) {
 
     /* getline, not a fixed buffer: a row longer than any buffer would otherwise be split, and its
      * tail read as a row of its own with a truncated geometry. */
-    char* line = nullptr;
-    size_t cap = 0;
-    ssize_t got = 0;
+    std::string line;
     int lineno = 0, bad = 0;
     bool saw_magic = false;
 
-    while ((got = ::getline(&line, &cap, f)) >= 0) {
+    while (std::getline(f, line)) {
         ++lineno;
-        std::string_view s(line, (size_t)got);
+        std::string_view s(line);
         while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.remove_suffix(1);
         if (s.empty() || s[0] == '#') continue;
 
@@ -160,15 +172,11 @@ int TuneCache::load(const std::string& home, const std::string& machine) {
         if (!saw_magic) {
             if (tok.size() != 2 || tok[0] != "radtune") {
                 RAD_WARN("%s:%d: not a rad-tune cache (expected 'radtune 2')", path.c_str(), lineno);
-                std::free(line);
-                ::fclose(f);
                 return RAD_E_FORMAT;
             }
             if (tok[1] != "2") {
                 RAD_WARN("%s: cache format version %.*s, this build reads 2 -- ignoring the cache",
                          path.c_str(), (int)tok[1].size(), tok[1].data());
-                std::free(line);
-                ::fclose(f);
                 return RAD_E_FORMAT;
             }
             saw_magic = true;
@@ -180,8 +188,6 @@ int TuneCache::load(const std::string& home, const std::string& machine) {
             if (tok.size() >= 2 && std::string(tok[1]) != machine) {
                 RAD_WARN("%s: measured on '%.*s' but this machine is '%s' -- ignoring the cache",
                          path.c_str(), (int)tok[1].size(), tok[1].data(), machine.c_str());
-                std::free(line);
-                ::fclose(f);
                 return RAD_E_FORMAT;
             }
             continue;
@@ -204,8 +210,7 @@ int TuneCache::load(const std::string& home, const std::string& machine) {
         if (!(r.us > 0.0) || !std::isfinite(r.us)) { ++bad; continue; }
         put(r);
     }
-    std::free(line);
-    ::fclose(f);
+    if (f.bad()) return RAD_E_IO;
 
     if (!saw_magic) {
         RAD_WARN("%s: empty or missing the 'radtune 2' line", path.c_str());
@@ -222,7 +227,11 @@ int TuneCache::save(const std::string& home) const {
     const std::string dir  = home + "/tune";
     const std::string path = path_for(home, machine_);
 
+#ifdef _WIN32
+    if (::_mkdir(dir.c_str()) != 0 && errno != EEXIST) {
+#else
     if (::mkdir(dir.c_str(), 0755) != 0 && errno != EEXIST) {
+#endif
         RAD_ERR("%s: %s", dir.c_str(), std::strerror(errno));
         return RAD_E_IO;
     }
@@ -264,7 +273,13 @@ int TuneCache::save(const std::string& home) const {
         ::unlink(tmp.c_str());
         return RAD_E_IO;
     }
+#ifdef _WIN32
+    // CRT rename cannot replace an existing Windows cache; keep atomic replacement.
+    if (!MoveFileExW(std::filesystem::u8path(tmp).c_str(), std::filesystem::u8path(path).c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+#else
     if (::rename(tmp.c_str(), path.c_str()) != 0) {
+#endif
         RAD_ERR("%s -> %s: %s", tmp.c_str(), path.c_str(), std::strerror(errno));
         ::unlink(tmp.c_str());
         return RAD_E_IO;

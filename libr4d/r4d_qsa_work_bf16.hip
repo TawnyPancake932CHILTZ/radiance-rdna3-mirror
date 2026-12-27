@@ -140,10 +140,10 @@ void qsa_work_kernel(QSA_WORK_PARAMS) {
 //   rope   [3][rplane]             i32, optional: this step's rotary components (RadBatch::
 //                                  rope_pos); present, a work item's three components are
 //                                  bpos[w * bstep + 0..2]
-static int r4d_qsa_work_bf16_emit(long k, long pos, long cu, long state, long sidx, long bt,
-                                 long stage, long page, long bpos, long nc, int n, int ratio,
+static int r4d_qsa_work_bf16_emit(int64_t k, int64_t pos, int64_t cu, int64_t state, int64_t sidx, int64_t bt,
+                                 int64_t stage, int64_t page, int64_t bpos, int64_t nc, int n, int ratio,
                                  int ring, int seqs, int max_work, int k_ld, int s_slot,
-                                 int s_row, int sidx_ld, int bt_ld, int g_ld, long rope,
+                                 int s_row, int sidx_ld, int bt_ld, int g_ld, int64_t rope,
                                  int rplane, int bstep, RadStream stream, bool chain) {
     if (!k || !pos || !cu || !state || !sidx || !bt || !stage || !page || !bpos || !nc)
         return R4D_NO(RAD_E_INVAL);

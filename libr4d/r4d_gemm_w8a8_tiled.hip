@@ -222,8 +222,8 @@ __global__ __launch_bounds__(WM * WN * 32, 8) void r4d_gemm_w8a8_tiled_kernel(
 }
 
 template <int WM, int WN, int TM, int TN, int UNR>
-static void r4d_tiled8_launch(long a, long ascale, long wq, long ws, long c, int M, int K, int N,
-                              long stream) {
+static void r4d_tiled8_launch(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c, int M, int K, int N,
+                              int64_t stream) {
   constexpr int BM = WM * TM * 16, BN = WN * TN * 16;
   // An 8-bit weight doubles the staged bytes.
   static_assert(2 * (BM * R4D_TILED8_BK / 4 + (BN / 16) * R4D_TILED8_BK * 4) * sizeof(unsigned) <=
@@ -236,8 +236,8 @@ static void r4d_tiled8_launch(long a, long ascale, long wq, long ws, long c, int
                      (const unsigned*)wq, (const unsigned*)ws, nullptr, (__hip_bfloat16*)c, M, K, N);
 }
 
-void r4d_gemm_w8a8_tiled(long a, long ascale, long wq, long ws, long c, int M, int K, int N,
-                         long stream, int variant) {
+void r4d_gemm_w8a8_tiled(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c, int M, int K, int N,
+                         int64_t stream, int variant) {
   if (N % 256) throw std::runtime_error("r4d gemm_w8a8_tiled: N must be a multiple of 256");
   if (K % R4D_GEMM_W8A8_GROUP)
     throw std::runtime_error("r4d gemm_w8a8_tiled: K must be a multiple of the scale group");
@@ -287,7 +287,7 @@ extern "C" int r4d_rad_gemm_w8a8_tiled(const RadArgs* a, RadStream s) {
     if (rc != RAD_OK) return rc;
     R4D_TRY("gemm_w8a8_tiled",
         r4d_gemm_w8a8_tiled(r4d_addr(g.a), r4d_addr(g.ascale), r4d_addr(g.b), r4d_addr(g.bscale),
-                            r4d_addr(g.y), (int)g.M, (int)g.K, (int)g.N, (long)(uintptr_t)s,
+                            r4d_addr(g.y), (int)g.M, (int)g.K, (int)g.N, (int64_t)(uintptr_t)s,
                             t->variant));
     return RAD_OK;
 }

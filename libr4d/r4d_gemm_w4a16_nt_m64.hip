@@ -228,8 +228,8 @@ __global__ __launch_bounds__(1024) void r4d_gemm_w4a16_nt_m64_kernel(
   }
 }
 
-void r4d_gemm_w4a16_nt_m64(long a, long wq, long wsz, long c, int M, int K, int N,
-                           int WV, int SK, int MB, int NPW, int NT, long stream) {
+void r4d_gemm_w4a16_nt_m64(int64_t a, int64_t wq, int64_t wsz, int64_t c, int M, int K, int N,
+                           int WV, int SK, int MB, int NPW, int NT, int64_t stream) {
   if (M < 1 || M > R4D_GEMM_W4_MAX_M)
     throw std::runtime_error("r4d gemm_w4a16_nt_m64: M must be 1..64");
   if (N % 16) throw std::runtime_error("r4d gemm_w4a16_nt_m64: N must be a multiple of 16");
@@ -288,7 +288,7 @@ extern "C" int r4d_rad_gemm_w4a16_m64(const RadArgs* a, RadStream s) {
     R4D_TRY("gemm_w4a16_nt_m64",
         r4d_gemm_w4a16_nt_m64(r4d_addr(g.a), r4d_addr(g.b), r4d_addr(g.bscale), r4d_addr(g.y),
                               (int)g.M, (int)g.K, (int)g.N, c.wv, c.sk, c.mb, c.npw, c.nt,
-                              (long)(uintptr_t)s));
+                              (int64_t)(uintptr_t)s));
     return RAD_OK;
 }
 

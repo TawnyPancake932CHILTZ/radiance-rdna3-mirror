@@ -3,7 +3,7 @@
 #
 # Sources are globbed per subdirectory with CONFIGURE_DEPENDS. Re-run cmake if a new file does not
 # appear.
-set(RAD_CORE_DIRS util device plugin build runtime mem sched place sample text server format mm diag gen
+set(RAD_CORE_DIRS platform util device plugin build runtime mem sched place sample text server format mm diag gen
                   lora kvstream fleet)
 
 set(RAD_CORE_SRC "")
@@ -29,7 +29,17 @@ list(APPEND RAD_CORE_SRC ${_top})
 list(REMOVE_ITEM RAD_CORE_SRC ${CMAKE_CURRENT_SOURCE_DIR}/util/simd.cpp
                               ${CMAKE_CURRENT_SOURCE_DIR}/util/simd_kernels.cpp
                               ${CMAKE_CURRENT_SOURCE_DIR}/util/json.cpp)
-add_library(rad_core STATIC ${RAD_CORE_SRC})
+if(WIN32)
+  list(REMOVE_ITEM RAD_CORE_SRC ${CMAKE_CURRENT_SOURCE_DIR}/device/aql.cpp)
+  add_library(rad_core SHARED ${RAD_CORE_SRC})
+  set_target_properties(rad_core PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+  target_compile_definitions(rad_core PUBLIC RAD_USE_HIP_RUNTIME=1)
+  target_compile_definitions(rad_core PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS NOMINMAX)
+  target_link_libraries(rad_core PRIVATE ws2_32 psapi dxgi)
+else()
+  add_library(rad_core STATIC ${RAD_CORE_SRC})
+endif()
 target_link_libraries(rad_core PUBLIC rad_abi ${CMAKE_DL_LIBS} Threads::Threads)
 
 add_library(rad_simd STATIC ${CMAKE_CURRENT_SOURCE_DIR}/util/simd.cpp)
@@ -84,19 +94,33 @@ if(TARGET rad_vendor)
 endif()
 
 if(RAD_FFMPEG_FOUND)
-  target_compile_definitions(rad_core PRIVATE RAD_HAVE_FFMPEG=1)
-  target_link_libraries(rad_core PUBLIC PkgConfig::RAD_FFMPEG)
+  # Media dependency changes need only rebuild the decoder translation unit.
+  set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/mm/media.cpp APPEND
+               PROPERTY COMPILE_DEFINITIONS RAD_HAVE_FFMPEG=1)
+  set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/mm/media.cpp APPEND
+               PROPERTY INCLUDE_DIRECTORIES ${RAD_FFMPEG_INCLUDE_DIRS})
+  set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/mm/media.cpp APPEND
+               PROPERTY COMPILE_OPTIONS ${RAD_FFMPEG_CFLAGS_OTHER})
+  target_link_libraries(rad_core PUBLIC ${RAD_FFMPEG_LINK_LIBRARIES})
+  target_link_options(rad_core PUBLIC ${RAD_FFMPEG_LDFLAGS_OTHER})
 endif()
 
 if(RAD_HIP_FOUND)
   target_compile_definitions(rad_core PUBLIC RAD_HAVE_HIP=1)
-  target_link_libraries(rad_core PUBLIC ${RAD_HIP_RUNTIME} ${RAD_HSA_RUNTIME})
+  target_link_libraries(rad_core PUBLIC ${RAD_HIP_RUNTIME})
+  if(WIN32)
+    target_compile_definitions(rad_core PUBLIC RAD_USE_HIP_RUNTIME=1)
+  else()
+    target_link_libraries(rad_core PUBLIC ${RAD_HSA_RUNTIME})
+  endif()
   # Run the ROCm the tree was built against. The HIP driver reports the runtime's directory as an
   # implicit link directory, so CMake writes no RPATH for it and the loader cache would pick the
   # system's libamdhip64.so.7. A linker flag instead of CMake's RPATH, because install rewrites the
   # latter and, next to ROCm 10 clang's entry, leaves an empty element (the current directory).
   get_filename_component(RAD_HIP_LIBDIR "${RAD_HIP_RUNTIME}" DIRECTORY)
-  target_link_options(rad_core INTERFACE "LINKER:-rpath,${RAD_HIP_LIBDIR}")
+  if(NOT WIN32)
+    target_link_options(rad_core INTERFACE "LINKER:-rpath,${RAD_HIP_LIBDIR}")
+  endif()
   # AQL backend kernels: the copies and fills behind rad_memcpy_async and rad_memset_async.
   target_sources(rad_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/device/aql_blit.hip)
   set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/device/aql_blit.hip PROPERTIES LANGUAGE HIP)
@@ -113,25 +137,35 @@ if(RAD_HIP_FOUND)
   # runs them, so without a code object the engine cannot start on a card even when a third-party
   # kernel plugin supports it. The loader prefers the exact chip when both exist
   # (core/device/aql_code.cpp).
-  set(RAD_CORE_GPU_TARGETS ${RAD_GPU_TARGETS}
-      gfx9-generic gfx9-4-generic gfx10-1-generic gfx10-3-generic gfx11-generic gfx12-generic)
+  option(RAD_CORE_GENERIC_GPU_TARGETS "Include generic architectures in core device kernels" ON)
+  set(RAD_CORE_GPU_TARGETS ${RAD_GPU_TARGETS})
+  if(RAD_CORE_GENERIC_GPU_TARGETS AND NOT WIN32)
+    list(APPEND RAD_CORE_GPU_TARGETS
+         gfx9-generic gfx9-4-generic gfx10-1-generic gfx10-3-generic gfx11-generic gfx12-generic)
+  endif()
   list(REMOVE_DUPLICATES RAD_CORE_GPU_TARGETS)
   set_target_properties(rad_core PROPERTIES HIP_ARCHITECTURES "${RAD_CORE_GPU_TARGETS}")
   rad_hip_repeatable(rad_core)
   # Executables linking the core export the HIP entry points the backend defines, so a dlopen'ed
   # kernel plugin binds to them instead of real HIP (which does not own the queues). aql.cpp checks
   # this at startup and refuses to run without it.
+  if(NOT WIN32)
   foreach(sym hipLaunchKernel hipMemcpy2DAsync hipMemcpyAsync hipMemsetAsync hipMemset hipStreamSynchronize
               hipEventRecord hipStreamWaitEvent hipGetLastError hipPeekAtLastError
               __hipRegisterFatBinary __hipRegisterFunction __hipUnregisterFatBinary)
     target_link_options(rad_core INTERFACE "LINKER:--export-dynamic-symbol=${sym}")
   endforeach()
+  endif()
 endif()
 
 # The engine binary. core/main.cpp is owned by the engine component.
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp)
   add_executable(radiance main.cpp)
-  target_link_libraries(radiance PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,rad_core>")
+  if(WIN32)
+    target_link_libraries(radiance PRIVATE rad_core)
+  else()
+    target_link_libraries(radiance PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,rad_core>")
+  endif()
   # ENABLE_EXPORTS: the architecture plugin binds the declare-phase C ABI back to this binary at
   # dlopen (tools/CMakeLists.txt).
   set_target_properties(radiance PROPERTIES

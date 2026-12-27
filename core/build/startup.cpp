@@ -9,6 +9,7 @@
 #include "plugin/registry.h"
 
 #include <sys/stat.h>
+#include <filesystem>
 
 #include <algorithm>
 #include <cstdlib>
@@ -130,7 +131,11 @@ std::vector<std::string> rad_home_dirs(const std::string& home) {
     std::vector<std::string> out;
     size_t i = 0;
     while (i <= home.size()) {
+#ifdef _WIN32
+        size_t e = home.find(';', i); // Preserve the drive colon in each Windows path.
+#else
         size_t e = home.find(':', i);
+#endif
         if (e == std::string::npos) e = home.size();
         if (e > i) out.push_back(home.substr(i, e - i));
         i = e + 1;
@@ -142,8 +147,8 @@ std::vector<std::string> rad_home_dirs(const std::string& home) {
 std::string rad_home_file(const std::string& home, const std::string& rel) {
     const std::vector<std::string> dirs = rad_home_dirs(home);
     for (const std::string& d : dirs) {
-        struct stat st {};
-        if (stat((d + "/" + rel).c_str(), &st) == 0) return d + "/" + rel;
+        std::error_code ec;
+        if (std::filesystem::exists(std::filesystem::u8path(d + "/" + rel), ec)) return d + "/" + rel;
     }
     return dirs.front() + "/" + rel;
 }
@@ -152,9 +157,9 @@ std::string rad_home_file(const std::string& home, const std::string& rel) {
 static std::vector<std::string> home_subdirs(const std::string& home, const char* sub) {
     std::vector<std::string> out;
     for (const std::string& d : rad_home_dirs(home)) {
-        struct stat st {};
         const std::string p = d + "/" + sub;
-        if (stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) out.push_back(p);
+        std::error_code ec;
+        if (std::filesystem::is_directory(std::filesystem::u8path(p), ec)) out.push_back(p);
     }
     return out;
 }

@@ -67,7 +67,7 @@ __device__ __forceinline__ void r4d_dflash_tree_body(
   constexpr int CPW = (DTR_MAX_K + DTR_WAVES - 1) / DTR_WAVES;
 
   if (tid == 0) {
-    n_tok[0] = anchor[(long)s * anchor_stride];
+    n_tok[0] = anchor[(int64_t)s * anchor_stride];
     n_l[0]   = -1;
     n_lp[0]  = 0.0f;
     n_front  = 0;
@@ -78,10 +78,10 @@ __device__ __forceinline__ void r4d_dflash_tree_body(
   auto expand = [&](int n) {
     const int l = n_l[n] + 1;
     if (l >= steps) return;
-    const long row = (long)s * steps + l;
+    const int64_t row = (int64_t)s * steps + l;
     const int pid = n_tok[n];
     const bool pid_ok = pid >= 0 && pid < V;
-    const r4d_u16* __restrict__ prow = pred + (long)(pid_ok ? pid : 0) * R;
+    const r4d_u16* __restrict__ prow = pred + (int64_t)(pid_ok ? pid : 0) * R;
     if (!pid_ok) {
       for (int r = tid; r < R; r += DTR_THREADS) sa[r] = 0.0f;
     } else if (hp) {
@@ -95,10 +95,10 @@ __device__ __forceinline__ void r4d_dflash_tree_body(
     for (int i = 0; i < CPW; ++i) {
       const int c = wave + i * DTR_WAVES;
       if (c < K) {
-        const long at = row * cand_ld + c;
+        const int64_t at = row * cand_ld + c;
         const int cid = cand[at];
         const bool ok = cid >= 0 && cid < V;
-        const r4d_u16* __restrict__ srow = succ + (long)(ok ? cid : 0) * R;
+        const r4d_u16* __restrict__ srow = succ + (int64_t)(ok ? cid : 0) * R;
         float acc = 0.0f;
 #pragma unroll 8
         for (int r = lane; r < R; r += DTR_WAVE) acc += sa[r] * r4d_bf2f(srow[r]);
@@ -164,8 +164,8 @@ __device__ __forceinline__ void r4d_dflash_tree_body(
         f_lp[bi] = -INFINITY;
       }
       n_tok[j] = t; n_l[j] = l; n_lp[j] = lp;
-      tok_out[(long)s * out_ld + (j - 1)] = t;
-      par_out[(long)s * out_ld + (j - 1)] = p;
+      tok_out[(int64_t)s * out_ld + (j - 1)] = t;
+      par_out[(int64_t)s * out_ld + (j - 1)] = p;
       take = (bi >= 0 && b > -INFINITY) ? 1 : 0;
     }
     __syncthreads();

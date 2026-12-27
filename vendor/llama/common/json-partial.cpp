@@ -1,4 +1,5 @@
 #include "json-partial.h"
+#include <functional>
 
 #include "log.h"
 

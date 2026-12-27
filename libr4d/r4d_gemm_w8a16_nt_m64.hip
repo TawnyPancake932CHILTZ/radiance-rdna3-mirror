@@ -186,8 +186,8 @@ __global__ __launch_bounds__(1024) void r4d_gemm_w8a16_nt_m64_kernel(
   }
 }
 
-void r4d_gemm_w8a16_nt_m64(long a, long wq, long wsz, long c, int M, int K, int N,
-                           int WV, int SK, int MB, int NPW, int NT, long stream) {
+void r4d_gemm_w8a16_nt_m64(int64_t a, int64_t wq, int64_t wsz, int64_t c, int M, int K, int N,
+                           int WV, int SK, int MB, int NPW, int NT, int64_t stream) {
   // Any M is correct (grid.y covers row tiles past MT; rows past M are clamped and masked). 64 is
   // the band this shape suits, since each extra row-tile group re-reads the weight; max_m()
   // reports it.
@@ -249,7 +249,7 @@ extern "C" int r4d_rad_gemm_w8a16_m64(const RadArgs* a, RadStream s) {
     R4D_TRY("gemm_w8a16_nt_m64",
         r4d_gemm_w8a16_nt_m64(r4d_addr(g.a), r4d_addr(g.b), r4d_addr(g.bscale), r4d_addr(g.y),
                               (int)g.M, (int)g.K, (int)g.N, c.wv, c.sk, c.mb, c.npw, c.nt,
-                              (long)(uintptr_t)s));
+                              (int64_t)(uintptr_t)s));
     return RAD_OK;
 }
 

@@ -99,8 +99,8 @@ __global__ __launch_bounds__(kThreads) R3D_WAVES(kWaves) void vocab_bf16_wmma_ke
         }
 }
 
-int r3d_vocab_bf16_wmma(long av, long wv, long yv, int M, int N, int K, int a_ld, int w_ld,
-                        int y_ld, long stream)
+int r3d_vocab_bf16_wmma(int64_t av, int64_t wv, int64_t yv, int M, int N, int K, int a_ld, int w_ld,
+                        int y_ld, int64_t stream)
 {
     if (!av || !wv || !yv) return -1;
     if (M < 1 || N < 1 || K < 1) return -2;
@@ -125,8 +125,8 @@ int r3d_vocab_bf16_wmma(long av, long wv, long yv, int M, int N, int K, int a_ld
 
 extern "C" {
 
-int r3d_gemm_nt_bf16_tiled_wmma(long a, long b, long y, int M, int N, int K, int a_ld, int w_ld,
-                                int y_ld, long stream)
+int r3d_gemm_nt_bf16_tiled_wmma(int64_t a, int64_t b, int64_t y, int M, int N, int K, int a_ld, int w_ld,
+                                int y_ld, int64_t stream)
 { return r3d_vocab_bf16_wmma(a, b, y, M, N, K, a_ld, w_ld, y_ld, stream); }
 
 int r3d_rad_gemm_nt_bf16_tiled_wmma(const RadArgs* a, RadStream s)
@@ -144,9 +144,9 @@ int r3d_rad_gemm_nt_bf16_tiled_wmma(const RadArgs* a, RadStream s)
     const int a_ld = (int)at->stride[0];
     const int w_ld = (int)wt->stride[0];
     const int y_ld = (int)yt->stride[0];
-    return r3d_vocab_bf16_wmma((long)(uintptr_t)r3d_p(at), (long)(uintptr_t)r3d_p(wt),
-                               (long)(uintptr_t)r3d_wp(yt), (int)M, (int)N, (int)K, a_ld, w_ld,
-                               y_ld, (long)(uintptr_t)s);
+    return r3d_vocab_bf16_wmma((int64_t)(uintptr_t)r3d_p(at), (int64_t)(uintptr_t)r3d_p(wt),
+                               (int64_t)(uintptr_t)r3d_wp(yt), (int)M, (int)N, (int)K, a_ld, w_ld,
+                               y_ld, (int64_t)(uintptr_t)s);
 }
 
 }  // extern "C"

@@ -14,6 +14,7 @@
 #include "build/startup.h"
 #include "build/rad_build.h"
 #include "device/device.h"
+#include "device/cpu_span.h"
 #include "format/radfile.h"
 #include "gen_config.h"
 #include "kvstream/stage.h"
@@ -42,12 +43,15 @@
 #include <utility>
 #include <vector>
 #include <thread>
+#ifndef _WIN32
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 #ifdef RAD_ENABLE_KV_ROLLBACK_TEST_HOOK
 #include <string>
 #endif
+#include "runtime/step_observer.h"
 
 namespace rad {
 
@@ -262,8 +266,8 @@ std::atomic<int> g_next_owner{1};
 }
 
 /* The operator's RADIANCE_* names, captured at construction for the diagnostics report. */
-Engine::Engine(Config cfg)
-    : cfg_(std::move(cfg)), owner_(g_next_owner.fetch_add(1)),
+Engine::Engine(Config cfg, std::unique_ptr<StepObserver> observer)
+    : cfg_(std::move(cfg)), observer_(std::move(observer)), owner_(g_next_owner.fetch_add(1)),
       env_set_(diag::env_names(environ, "RADIANCE_")) {}
 
 /* Every rank's compute stream, the mover's transfer stream and the KV tiers' copy stream,
@@ -757,6 +761,7 @@ Engine::Readback::~Readback() {
 }
 
 Engine::~Engine() {
+    stop_vision();
     /* The control vector's per-rank direction copies. Uploaded at declare, outside any arena, so
      * nothing else frees them; each rank's copy is freed with that rank's device bound, since the
      * allocator is per device. */
@@ -797,6 +802,7 @@ Engine::~Engine() {
         if (RadStream s = r->mover.transfer_stream()) (void)rad_stream_sync(s);
         r->tierx.quiesce();
     }
+    if (observer_) observer_->shutdown();
     for (auto& r : ranks_) r->ctx.shutdown();
     if (cards_claimed_) {
         const std::vector<int> cards = rank_devices();
@@ -814,7 +820,9 @@ Engine::~Engine() {
     ranks_.clear();
     for (TableCopy& c : table_copies_) table_copy_free(&c);
     table_copies_.clear();
+    #ifndef _WIN32
     for (TableCopy& c : table_files_) ::munmap(c.base, c.bytes);
+#endif
     table_files_.clear();
     for (void* p : card_copies_) rad_dev_free(p, RAD_MEM_HOST_MAPPED);
     card_copies_.clear();
@@ -1278,9 +1286,9 @@ int Engine::step_loop() {
     std::vector<uint64_t> cancel;
     /* Not in KL mode: its scored rows are copied out of the logits buffer after collection, and a
      * pass issued ahead would overwrite them. */
-    pipelining_ = !cfg_.kld() && !cfg_.calib() && !embedding_ &&
+    pipelining_ = !observer_ && !cfg_.kld() && !cfg_.calib() && !embedding_ &&
                   (serial_drafting() || block_drafting() || cfg_.n_spec <= 0);
-    early_ids_ = !cfg_.kld() && !embedding_;
+    early_ids_ = (!observer_ || observer_->early_collect()) && !cfg_.kld() && !embedding_;
     /* A tree's acceptance moves K and V on the card behind the step issued ahead. The KL mode
      * drafts nothing and an embedding model declares no drafter, so no server reaches this today;
      * it keeps a tree from running unverified should another path turn pipelining off. */
@@ -1302,16 +1310,31 @@ int Engine::step_loop() {
     /* The next step's forward pass when already issued behind the previous step, before its
      * readback (Scheduler::step_next). */
     const RadBatch* ahead = nullptr;
+    const auto observe=[&](auto&& fn) {
+        return sched_.observing(fn,[&](uint64_t id){return observer_->holds_sequence(id);});
+    };
     /* A step that runs for 20 s reports where the step loop waits: its syscall and its stack.
      * Every iteration, idle or not, marks progress, so only a stuck step is reported. */
     rad::StallWatch step_watch("step", 20000);
     while (!stopping_.load(std::memory_order_acquire)) {
         step_watch.progress();
         lora_epoch_.fetch_add(1, std::memory_order_acq_rel);
+        if(observer_) {
+            // Retire cancellations before polling. retire drains/cancels CPU I/O
+            // while its held native pages and request slot still exist.
+            drain_completed();
+            const int polled=observe([&]{return observer_->poll_pending();});
+            if(polled<0)return fail_loop(polled);
+            int status=RAD_E_FULL;
+            for(auto id=observer_->take_request_refusal(&status);id;id=observer_->take_request_refusal(&status)) {
+                const int rc=sched_.fail_observer(id,status);if(rc<0)return fail_loop(rc);
+            }
+            sched_.release_deferred();
+        }
         phase_t_ = std::chrono::steady_clock::now();
         /* Encode media for waiting requests while nothing is in flight. The scheduler issues no
          * step ahead while a request waits, and a request with unencoded media waits. */
-        if (!ahead && sched_.encodes_pending()) {
+        if (!ahead && (cfg_.vision_cpu || sched_.encodes_pending())) {
             if (const int es = run_encodes(); es < 0) return fail_loop(es);
         }
         if (!ahead) {
@@ -1370,6 +1393,41 @@ int Engine::step_loop() {
          * produces_token, 1 + n_spec rows each. Row and sequence indices differ (a mid-prompt
          * chunk produces no row). */
         const StepPlan& plan = sched_.plan();
+        if (observer_) {
+            int64_t resumed = -1;
+            std::string refusal;
+            const int rs = observe([&] { return observer_->resume(plan, &resumed, &refusal); });
+            if((rs==RAD_E_IO || rs==RAD_E_FULL) && plan.e.size()==1 && plan.e[0].is_prefill) {
+                for(auto& rank:ranks_) {
+                    const int drained=rad_stream_sync(rank->ctx.stream());
+                    if(drained<0)return fail_loop(drained);
+                }
+                const int rc=sched_.reject_unsampled(plan.e[0].seq,rs);
+                if(rc<0)return fail_loop(rc);
+                sched_.step_finished();drain_completed();sched_.publish(false);continue;
+            }
+            if (rs < 0) return fail_loop(rs);
+            if(resumed==0 && refusal.empty()) {
+                if(plan.e.size()!=1)return fail_loop(RAD_E_STATE);
+                const int rc=sched_.defer_resume(plan.e[0].seq);if(rc<0)return fail_loop(rc);
+                sched_.step_finished();drain_completed();sched_.publish(false);continue;
+            }
+            if (resumed >= 0 || !refusal.empty()) {
+                if (plan.e.size() != 1) return fail_loop(RAD_E_STATE);
+                const int rc = sched_.finish_resume(plan.e[0].seq, resumed, refusal);
+                if (rc < 0) return fail_loop(rc);
+                drain_completed();
+                sched_.publish(false);
+                continue;
+            }
+            const int os = observe([&] { return observer_->begin(plan); });
+            if (os < 0) return fail_loop(os);
+        }
+        /* ONE ENTRY PER REQUEST, and the row counter is separate. Sampler::build_step expands
+         * each request into 1 + n_draft rows of its own -- that is where the per-position RNG
+         * coordinate comes from -- so pushing the request once per row here would stage (1+n)^2
+         * rows and overrun the arena whenever a drafter sets Request::n_draft. `first_row` is what
+         * indexes the sampled tokens, so it counts rows and not requests. */
 #ifdef RAD_ENABLE_KV_ROLLBACK_TEST_HOOK
         kv_test_prepare(plan, b->step, ranks_);
 #endif
@@ -1510,7 +1568,8 @@ int Engine::step_loop() {
             }
             if (const int ps = prepare_release(b); ps < 0) return fail_loop(ps);
             /* An embedding program has no sampler to issue behind its pass. */
-            issue_what_.store(embedding_ ? kIssueModel : kIssueAll, std::memory_order_release);
+            issue_what_.store(embedding_ || (observer_ && observer_->split_sampling(plan)) ? kIssueModel : kIssueAll,
+                              std::memory_order_release);
             step_batch_.store(b, std::memory_order_release);
             barrier_->arrive_and_wait();      /* release the ranks */
             {
@@ -1554,6 +1613,37 @@ int Engine::step_loop() {
             /* A device fault is not recoverable in-process (spec §17). */
             RAD_ERR("step %d failed: %s -- the engine cannot continue", b->step, rad_strerror(st));
             return fail_loop(st);
+        }
+
+        if (observer_ && observer_->split_sampling(plan)) {
+            int64_t replay_from = -1;
+            st = observe([&] { return observer_->after_forward(plan, &replay_from); });
+            if ((st==RAD_E_FULL || st==RAD_E_IO) && plan.e.size()==1 && plan.e[0].is_prefill) {
+                for(auto& rank:ranks_) {
+                    const int drained=rad_stream_sync(rank->ctx.stream());
+                    if(drained<0)return fail_loop(drained);
+                }
+                st=sched_.reject_unsampled(plan.e[0].seq,st);
+                if(st<0)return fail_loop(st);
+                sched_.step_finished();drain_completed();sched_.publish(false);
+                continue;
+            }
+            if (st < 0) return fail_loop(st);
+            if (replay_from >= 0) {
+                if (plan.e.size() != 1) return fail_loop(RAD_E_STATE);
+                st = sched_.finish_probe(plan.e[0].seq, replay_from);
+                if (st < 0) return fail_loop(st);
+                sched_.step_finished();
+                drain_completed();
+                sched_.publish(false);
+                continue; // no sampling, no sink token, no drafter from the probe
+            }
+            issue_what_.store(kIssueSampler, std::memory_order_release);
+            step_batch_.store(b, std::memory_order_release);
+            barrier_->arrive_and_wait();
+            barrier_->arrive_and_wait();
+            st = step_status_.load(std::memory_order_acquire);
+            if (st < 0) return fail_loop(st);
         }
 
         /* Snapshot after the step that produced the state (save_checkpoints). Where a block
@@ -1639,7 +1729,36 @@ int Engine::step_loop() {
 #ifdef RAD_ENABLE_KV_ROLLBACK_TEST_HOOK
         kv_test_before_commit(plan, so, b->step, ranks_);
 #endif
-        st = sched_.commit(res);
+        std::vector<int32_t> observer_accepted;
+        if (observer_) {
+            // A terminal verify may have accepted more drafts than the caller's
+            // output budget can emit. Do not publish KV/statistics beyond that
+            // caller-visible history. The emitted prefix is unchanged: commit
+            // already checks the same budget for each emitted token.
+            observer_accepted = so.accepted;
+            res.n_accepted = observer_accepted.data();
+            for (size_t i = 0; i < plan.e.size(); ++i) {
+                const auto& e = plan.e[i];
+                if (!e.is_prefill && e.req && e.req->max_tokens > 0) {
+                    const int64_t room = std::max<int64_t>(0, e.req->max_tokens - (int64_t)e.req->output.size());
+                    observer_accepted[i] = (int32_t)std::min<int64_t>(observer_accepted[i], room);
+                }
+            }
+            st = observe([&] { return observer_->collect(plan, res); });
+            if (st < 0) return fail_loop(st);
+            if (so.early) {
+                st = rad_event_sync(step_end_);
+                if (st < 0) return fail_loop(st);
+                so.early = false;
+            }
+            int refusal_status=RAD_E_FULL;
+            for(auto id=observer_->take_request_refusal(&refusal_status);id;id=observer_->take_request_refusal(&refusal_status)) {
+                st=sched_.fail_observer(id,refusal_status);if(st<0)return fail_loop(st);
+            }
+        }
+        st = observer_ ? sched_.commit(res, [this](const StepEntry& e, const Request& r) {
+            return observer_->finish(e, r);
+        }) : sched_.commit(res);
         if (t_on) phase_mark(PH_COMMIT);
         if (st < 0) { RAD_ERR("commit: %s", rad_strerror(st)); return fail_loop(st); }
         /* The step has drained, so its counters are readable. A chunk that produced no row did not
@@ -2122,6 +2241,7 @@ int Engine::row_logprobs(StepOut& so, int32_t row, int32_t token, int32_t at) {
 /* Wait for the sampled ids and build the scheduler's per-sequence arrays. The step path's only
  * host synchronisation: the host needs the tokens to commit and stream them (spec §5.4). */
 int Engine::collect_step(const RadBatch* b, StepOut& so) {
+    CpuSpan cpu_span("collect_step",b->step,b->n_tok,b->draft_pass);
     const StepPlan& plan = sched_.plan();
     so.token.assign(plan.e.size(), 0);
     so.accepted.assign(plan.e.size(), 0);
@@ -2535,7 +2655,14 @@ void Engine::drain_completed() {
     /* Taken, not read: HTTP cancels append to the list, and nothing else consumes it, so each id
      * is seen exactly once. */
     sched_.take_completed(&done_);
-    for (uint64_t id : done_) for (auto& rk : ranks_) rk->sampler.end_request(id);
+    for (uint64_t id : done_) {
+        if (observer_) {
+            sched_.observing([&]{observer_->retire(id);return RAD_OK;},
+                [&](uint64_t request){return observer_->holds_sequence(request);});
+            sched_.release_deferred();
+        }
+        for (auto& rk : ranks_) rk->sampler.end_request(id);
+    }
 }
 
 /* Zero freshly assigned recurrent slots before the step that reads them. The manager records the
@@ -2556,6 +2683,8 @@ void Engine::clear_fresh_states() {
     }
     ranks_[0]->kv.clear_state_clears();
 }
+
+int Engine::serve() { return serve(nullptr); }
 
 int Engine::serve(std::unique_ptr<StallWatch> watch) {
     EngineScope es(owner_, cfg_.served_model_name.c_str());
@@ -2798,10 +2927,15 @@ int Engine::serve(std::unique_ptr<StallWatch> watch) {
         RAD_TRY(rad_dev_set(ranks_[0]->device));
     } else
     RAD_TRY(sched_.init(ranks_[0]->program, cfg_, kv_iface_.get(), pc_iface_.get(), rio, &geo_));
-    /* The smallest step the prefill stager overlaps. A chunk held back for other work
-     * (--busy-prefill-chunk) stays at or above it; below it every routed layer reads its pooled
-     * experts synchronously, which costs far more than sharing the step saves. The maximum over
-     * ranks, since the step waits for the slowest. */
+    sched_.set_serial_prefill(observer_ && observer_->serial_prefill());
+    sched_.set_bounded_residency(observer_pool_tokens_ > 0);
+    if(observer_)sched_.set_request_observer([this](const Request& request,int64_t age,int64_t first) {
+        observer_->request_metadata(request,age,first);
+    });
+    /* THE SMALLEST STEP THE PREFILL STAGER OVERLAPS. A prefill chunk the scheduler holds back for
+     * other work in the step (--busy-prefill-chunk) is kept at or above it: under it every routed
+     * layer reads its pooled experts synchronously, which costs a long prefill far more than the
+     * step it shares saves. The largest over the ranks, since the step waits for the slowest. */
     {
         int64_t stage_rows = 0;
         for (auto& rk : ranks_)
@@ -3318,6 +3452,7 @@ int Engine::run_server() {
         d.control_vector.set_default = [this](bool on) { set_cvec_default(on); };
         d.control_vector.json        = [this] { return cvec_json(); };
     }
+    if(observer_)d.integration_monitor=[this] { return observer_->monitor_snapshot(); };
 
     /* An embedding model serves /v1/embeddings and no chat. Its named prompts are the checkpoint's
      * sentence-transformers configuration (`sentence_transformers.prompts.*`); a `messages` input
@@ -3471,6 +3606,11 @@ int Engine::run_server() {
     o.max_stops       = cfg_.max_stop_strings;
     o.max_stop_bytes  = cfg_.max_stop_bytes;
     o.default_template_kwargs = cfg_.chat_template_kwargs;
+    o.capture_query_span = bool(observer_);
+    o.capture_history_boundary = observer_ && observer_->retain_history_boundary();
+    if (observer_) o.validate_request = [this](const Request& request) {
+        return observer_->validate_request(request);
+    };
     o.reasoning_format = cfg_.reasoning_format;
     o.n_threads       = server::idle_workers(cfg_.http_threads);
     if (cfg_.http_threads <= 0)

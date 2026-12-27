@@ -7,6 +7,7 @@
 #include "kvstream/stage.h"
 #include "xp_state.h"
 #include "../device/device.h"
+#include "../device/cpu_span.h"
 
 #include <algorithm>
 #include <cstring>
@@ -14,11 +15,24 @@
 #include <string>
 
 namespace rad {
+#if defined(RAD_USE_HIP_RUNTIME)
+int hip_pass_timing(bool,int,int64_t,int,RadStream);
+#endif
 
 /* ================================================================== lifecycle */
 
 Ctx::Ctx() = default;
 Ctx::~Ctx() { shutdown(); }
+
+int Ctx::preallocate_device_arena(const Program& p) {
+    if(program_ || stream_ || arena_.live()) return RAD_E_STATE;
+    int64_t dev_bytes=0;
+    arena_plan_bytes(p,&dev_bytes,nullptr);
+    RAD_TRY(arena_.init(dev_bytes,p.scratch_bytes,RAD_MEM_DEVICE,std::max(p.scratch_regions,1)));
+    arena_preallocated_=true;
+    RAD_INFO("HIP_ARENA_FIRST allocated exact planned arena: %lld bytes",(long long)arena_.bytes());
+    return RAD_OK;
+}
 
 int Ctx::init(const CtxDesc& d) {
     if (!d.program) return RAD_E_INVAL;
@@ -28,6 +42,9 @@ int Ctx::init(const CtxDesc& d) {
     world_size_= d.world_size < 1 ? 1 : d.world_size;
     device_    = d.device;
     record_passes_ = d.record_passes;
+    kv_observer_ = d.kv_observer;
+    attention_observer_ = d.attention_observer;
+    kv_observer_data_ = d.kv_observer_data;
     residency_ = d.residency;
     registry_ = d.registry;
     kv_        = d.kv;
@@ -65,7 +82,7 @@ void Ctx::shutdown() {
     /* Teardown sync, before freeing memory the streams may still use: the routing staging is the
      * destination of unwaited copies (spec §5.5) and the arena holds every kernel's operands. */
     if (stream_) rad_stream_sync(stream_);
-    if (lane1_) rad_stream_sync(lane1_);
+    if (lane1_ && lane1_ != stream_) rad_stream_sync(lane1_);
 
     for (PassTape& t : tapes_) tape_drop(t);
     tapes_.clear();
@@ -88,6 +105,7 @@ void Ctx::shutdown() {
     free_weight_tables();
 
     arena_.release();
+    arena_preallocated_ = false;
     host_arena_.release();
 
     for (int i = 0; i < 2; ++i) {
@@ -127,7 +145,16 @@ int Ctx::prepare() {
      * hold more rows than their header says and be written late. */
     const bool taps = std::any_of(program_->ops.begin(), program_->ops.end(),
                                   [](const OpInfo& o) { return o.op == "gram_accum"; });
-    tape_on_ = record_passes_ && tape_supported() && !profiling_ && !oracle_ && !taps;
+    observer_tape_mode_ = 0;
+    if (kv_observer_) {
+        const char* mode = std::getenv("KVMEM_RAD_TAPE_MODE");
+        if (!mode || std::strcmp(mode, "off") == 0) observer_tape_mode_ = 0;
+        else if (std::strcmp(mode, "draft") == 0) observer_tape_mode_ = 1;
+        else if (std::strcmp(mode, "all") == 0) observer_tape_mode_ = 2;
+        else { RAD_ERR("KVMEM_RAD_TAPE_MODE must be off, draft or all"); return RAD_E_INVAL; }
+    }
+    tape_on_ = record_passes_ && (!kv_observer_ || observer_tape_mode_ != 0) &&
+               tape_supported() && !profiling_ && !oracle_ && !taps;
     if (taps && record_passes_ && tape_supported() && rank_ == 0)
         RAD_INFO("recorded passes: off, the program accumulates calibration Grams (gram_accum)");
     return RAD_OK;
@@ -423,7 +450,7 @@ int Ctx::bind_ops() {
          *
          * On the host backend (CPU-only), an op with no device kernel in any band runs its host
          * kernel (libavx or libref). Device rows there come from tests registering fakes. */
-        int dom = RAD_DOMAIN_DEVICE;
+        int dom = oi.host_forced ? RAD_DOMAIN_HOST : RAD_DOMAIN_DEVICE;
         if (device_is_host()) {
             bool any_device = false;
             for (int b = 0; b < p.n_bands && !any_device; ++b)
@@ -955,6 +982,25 @@ void Ctx::dump_profile() const {
 int Ctx::lane_init() {
     if (lane1_) return RAD_OK;
     RAD_TRY(rad_dev_set(device_));
+#if defined(_WIN32) && defined(RAD_USE_HIP_RUNTIME)
+    // Keep the GDN projections in issue order on the tested single-card HIP path.
+    // Logical lanes still own their scratch and track pending work independently.
+    // Encoder availability does not change this ordering contract. A visual pass
+    // still executes its ordinary ops; CPU vision uses its separate host context.
+    const auto& shape = program_->ctx;
+    const char* single_stream = std::getenv("KVMEM_RAD_HIP_SINGLE_STREAM");
+    if (kv_observer_ && world_size_ == 1 && !residency_ && shape.max_seqs == 1 &&
+        // This queue-ordering optimization is independent of model quantization,
+        // draft algorithm/depth, and encoder availability.
+        (!single_stream || std::strcmp(single_stream, "1") == 0)) {
+        RadDeviceProps props{};
+        if (rad_dev_props(device_, &props) >= 0 && std::strcmp(props.arch, "gfx1201") == 0) {
+            lane1_ = stream_;  // borrowed; own_lane1_ stays false
+            RAD_INFO("KVMem Windows HIP: both compute lanes use one stream (gfx1201 Windows single-request default)");
+            return RAD_OK;
+        }
+    }
+#endif
     RAD_TRY(rad_stream_create(&lane1_, 0));
     own_lane1_ = true;
     /* Local scope: a lane join only orders this card's two queues. */
@@ -983,8 +1029,10 @@ int Ctx::lane_join(int from, int to) {
      * single-lane step takes this at the end of run_step; it must not build a stream. */
     if (!lane1_) return RAD_OK;
     RadStream fs = from ? lane1_ : stream_, ts = to ? lane1_ : stream_;
-    RAD_TRY(rad_event_record(lane_ev_[from], fs));
-    RAD_TRY(rad_event_wait(ts, lane_ev_[from]));
+    if (fs != ts) {
+        RAD_TRY(rad_event_record(lane_ev_[from], fs));
+        RAD_TRY(rad_event_wait(ts, lane_ev_[from]));
+    }
     scratch_open_[from] = false;        /* `to` is now behind every scratch user `from` issued */
     if (from == 1 && to == 0) lane1_pending_ = false;
     return RAD_OK;
@@ -1275,6 +1323,21 @@ bool Ctx::tapes_agree(const PassTape& a, const PassTape& b, std::string* why) {
             *why = fmt("routing report %zu (layer %d) differs", i, a.route[i].first);
             return false;
         }
+    if (a.observers.size() != b.observers.size()) {
+        *why = "observer call count differs"; return false;
+    }
+    const auto same_operand = [](const RadOperand& x, const RadOperand& y) {
+        return x.kind == y.kind && x.dtype == y.dtype && x.handle == y.handle &&
+               x.raw == y.raw && x.offset == y.offset && x.rows == y.rows && x.cols == y.cols;
+    };
+    for (size_t i = 0; i < a.observers.size(); ++i) {
+        const auto& x = a.observers[i]; const auto& y = b.observers[i];
+        if (x.layer != y.layer || x.group != y.group || x.head_dim != y.head_dim ||
+            x.anchor != y.anchor || x.attention != y.attention ||
+            !same_operand(x.q, y.q) || !same_operand(x.k, y.k)) {
+            *why = fmt("observer call %zu differs", i); return false;
+        }
+    }
     std::string d;
     if (tape_diff(a.dev, b.dev, &d) >= 0) { *why = d; return false; }
     return true;
@@ -1319,6 +1382,13 @@ int Ctx::play_pass(PassTape& t) {
             lane_ = l0;
             if (rc < 0) step_fail_ = fmt("a host op of a recorded pass (op %u) failed: %s",
                                          (unsigned)th.h, rad_strerror(rc));
+            break;
+        }
+        case kTapeObserver: {
+            const auto& o = t.observers[(size_t)st.a];
+            lane_ = st.lane;
+            rc = kv_observe_live(o.layer, o.group, o.head_dim, o.anchor, o.q, o.k, o.attention);
+            lane_ = l0;
             break;
         }
         case kTapeRoute:
@@ -1371,7 +1441,9 @@ int Ctx::run_pass(const RadBatch* b) {
     const auto bump = [](std::atomic<int64_t>& c) { c.fetch_add(1, std::memory_order_relaxed); };
     scratch_cur_[0] = scratch_cur_[1] = 0;
     /* A pass the stager armed for is issued live: see runtime/stager.h. */
-    if (!tape_on_ || staging_) { bump(pc_unkeyed_); arch_step_(this, b); return RAD_OK; }
+    // Observer calls are live host steps: no request-owned destinations enter the tape.
+    // Draft-only mode provides an independent ablation of the callback path.
+    if (!tape_on_ || staging_ || (kv_observer_ && observer_tape_mode_ == 1 && !b->draft_pass)) { bump(pc_unkeyed_); arch_step_(this, b); return RAD_OK; }
     const uint64_t key = pass_key(b);
     if (key == 0) { bump(pc_unkeyed_); arch_step_(this, b); return RAD_OK; }
     if (std::find(tape_refused_.begin(), tape_refused_.end(), key) != tape_refused_.end()) {
@@ -1440,6 +1512,11 @@ int Ctx::run_pass(const RadBatch* b) {
 
 int Ctx::run_step(const RadBatch* b) {
     if (!b) return RAD_E_INVAL;
+    if (in_step_) return RAD_E_STATE;
+    CpuSpan cpu_span("forward_submit",b->step,b->n_tok,b->draft_pass);
+#if defined(RAD_USE_HIP_RUNTIME)
+    RAD_TRY(hip_pass_timing(true,b->step,b->n_tok,b->draft_pass,stream_));
+#endif
     if (!arch_step_) {
         RAD_WARN("Ctx::run_step: no architecture step function was installed");
         return RAD_E_STATE;
@@ -1452,6 +1529,11 @@ int Ctx::run_step(const RadBatch* b) {
     sync_residency();
 
     batch_       = b;
+    in_step_ = true;
+    struct StepBoundary {
+        bool& active;
+        ~StepBoundary() { active = false; }
+    } step_boundary{in_step_};
     step_status_ = RAD_OK;
     step_fail_.clear();
     prof_n_      = 0;
@@ -1483,6 +1565,9 @@ int Ctx::run_step(const RadBatch* b) {
 
     if (profiling_) profile_collect();
     flush_issued();
+#if defined(RAD_USE_HIP_RUNTIME)
+    RAD_TRY(hip_pass_timing(false,b->step,b->n_tok,b->draft_pass,stream_));
+#endif
     return step_status_;
 }
 

@@ -36,10 +36,10 @@ __global__ __launch_bounds__(R3D_DQ_THREADS) void r3d_dequant_w4_bf16_kernel(
     const unsigned* __restrict__ Wq, const unsigned* __restrict__ Ws,
     __hip_bfloat16* __restrict__ Out, int N, int K, int group, int twos)
 {
-    const long total = (long)N * K / 8;                 // one thread per packed dword
+    const int64_t total = (int64_t)N * K / 8;                 // one thread per packed dword
     const int nkb = K / R3D_DQ_KPB, ng = K / group;
-    for (long idx = blockIdx.x * (long)blockDim.x + threadIdx.x; idx < total;
-         idx += (long)gridDim.x * blockDim.x) {
+    for (int64_t idx = blockIdx.x * (int64_t)blockDim.x + threadIdx.x; idx < total;
+         idx += (int64_t)gridDim.x * blockDim.x) {
         // [t][kb][lh][r][s]
         const int s  = (int)(idx & 3);
         const int r  = (int)((idx >> 2) & 15);

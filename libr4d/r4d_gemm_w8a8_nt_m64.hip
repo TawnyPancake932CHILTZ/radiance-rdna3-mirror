@@ -240,16 +240,16 @@ __global__ __launch_bounds__(R4D_W8A8_BOUNDS(MT, NPW)) void r4dchain_gemm_w8a8_n
 }
 
 /* `chain`: the chained form (the plugin entry, where the row resolved with `chain`). */
-static void gemm_w8a8_m64_impl(long a, long ascale, long wq, long ws, long c, int M, int K, int N,
-                               int WV, int SK, int MB, int NPW, int NT, long stream, bool chain);
+static void gemm_w8a8_m64_impl(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c, int M, int K, int N,
+                               int WV, int SK, int MB, int NPW, int NT, int64_t stream, bool chain);
 
-void r4d_gemm_w8a8_nt_m64(long a, long ascale, long wq, long ws, long c, int M, int K, int N,
-                          int WV, int SK, int MB, int NPW, int NT, long stream) {
+void r4d_gemm_w8a8_nt_m64(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c, int M, int K, int N,
+                          int WV, int SK, int MB, int NPW, int NT, int64_t stream) {
   gemm_w8a8_m64_impl(a, ascale, wq, ws, c, M, K, N, WV, SK, MB, NPW, NT, stream, false);
 }
 
-static void gemm_w8a8_m64_impl(long a, long ascale, long wq, long ws, long c, int M, int K, int N,
-                               int WV, int SK, int MB, int NPW, int NT, long stream, bool chain) {
+static void gemm_w8a8_m64_impl(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c, int M, int K, int N,
+                               int WV, int SK, int MB, int NPW, int NT, int64_t stream, bool chain) {
   if (M < 1 || M > R4D_GEMM_W8A8_MAX_M)
     throw std::runtime_error("r4d gemm_w8a8_nt_m64: M out of range");
   if (N % 16) throw std::runtime_error("r4d gemm_w8a8_nt_m64: N must be a multiple of 16");
@@ -328,7 +328,7 @@ extern "C" int r4d_rad_gemm_w8a8_m64(const RadArgs* a, RadStream s) {
         gemm_w8a8_m64_impl(r4d_addr(g.a), r4d_addr(g.ascale), r4d_addr(g.b),
                            r4d_addr(g.bscale), r4d_addr(g.y),
                            (int)g.M, (int)g.K, (int)g.N, c.wv, c.sk, c.mb, c.npw, c.nt,
-                           (long)(uintptr_t)s, chain));
+                           (int64_t)(uintptr_t)s, chain));
     return RAD_OK;
 }
 

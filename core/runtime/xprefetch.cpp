@@ -8,7 +8,7 @@
 #include <cpuid.h>
 #include <cstring>
 #include <immintrin.h>
-#include <pthread.h>
+#include "platform/thread.h"
 
 #if !(defined(RAD_HAVE_HIP) && RAD_HAVE_HIP)
 /* A build without HIP has no kernels to launch: rad_xp_supported is 0 there, so nothing calls these. */
@@ -207,7 +207,7 @@ void Ctx::xp_close() {
 
 /* Host thread: hands each request's mailbox to the DMA queue once the plan has written it. */
 void Ctx::xp_serve(XpState& x) {
-    pthread_setname_np(pthread_self(), "rad-xp");
+    platform::set_thread_name("rad-xp");
     for (;;) {
         XpReq r;
         {

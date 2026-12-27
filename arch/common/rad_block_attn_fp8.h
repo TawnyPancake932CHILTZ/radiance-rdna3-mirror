@@ -190,6 +190,9 @@ inline void AttnFP8::step(RadCtx* c, const RadBatch* batch) const {
 
     nq_h.step(c, T);
     qkv.step(c, w.h, w.qkv, T);
+    if (rad_kv_observing(c))
+        rad_kv_observe(c, layer, kv, g.head_dim, op_rope,
+                       bcol(w.qkv, 0, q_dim, T), bcol(w.qkv, q_dim, kv_dim, T));
     /* In place over the fused row: rotates n_head query heads, then n_head_kv key heads, and
      * leaves the value heads alone. */
     if (op_rope) RAD_ISSUE(c, op_rope, brows(w.qkv, T), rope_posmc(g, batch, T));
@@ -201,6 +204,8 @@ inline void AttnFP8::step(RadCtx* c, const RadBatch* batch) const {
 
     RAD_ISSUE(c, op_qlift, bcol(w.qkv, 0, q_dim, T), brows(w.q, T));
 
+    if (rad_kv_observing(c))
+        rad_kv_attention_observe(c, layer, kv, g.head_dim, op_attn, brows(w.q, T));
     RAD_ISSUE_N(c, op_attn, batch->max_q_len,
                 brows(w.q, T), kv_cache(kv, layer),
                 praw2(table, RAD_I32, batch->n_seq, kvb ? kvb->block_table_pitch : 0),

@@ -131,8 +131,8 @@ __global__ __launch_bounds__(kThreads) void ngram_ban_kernel(
     }
 }
 
-int r4d_sample_ngram_ban_f32(long lg, long params, long hist, long ng, long wl, int wl_words,
-                             int M, int n_vocab, int hmax, int lg_ld, int vocab_off, long stream) {
+int r4d_sample_ngram_ban_f32(int64_t lg, int64_t params, int64_t hist, int64_t ng, int64_t wl, int wl_words,
+                             int M, int n_vocab, int hmax, int lg_ld, int vocab_off, int64_t stream) {
     if (!lg || !params || !hist || !ng) return R4D_NO(RAD_E_INVAL);
     if (M <= 0 || n_vocab <= 0 || hmax <= 0) return R4D_NO(RAD_E_SHAPE);
     if (wl && wl_words <= 0) return R4D_NO(RAD_E_SHAPE);
@@ -210,5 +210,5 @@ extern "C" int r4d_rad_sample_ngram_ban(const RadArgs* a, RadStream s) {
     return r4d_sample_ngram_ban_f32(r4d_addr(lg), r4d_addr(pr), r4d_addr(h), r4d_addr(ng),
                                     wl_addr, (int)wwords,
                                     (int)M, (int)nv, (int)hmax, (int)ld, (int)voff,
-                                    (long)(uintptr_t)s);
+                                    (int64_t)(uintptr_t)s);
 }

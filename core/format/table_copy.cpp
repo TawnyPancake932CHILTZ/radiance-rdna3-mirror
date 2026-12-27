@@ -3,10 +3,18 @@
 
 #include "../rad_internal.h"
 
-#include <fcntl.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <sys/mman.h>
+#endif
+#ifndef _WIN32
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -29,6 +37,16 @@ int table_copy_check(const uint8_t* src, int64_t n, const uint8_t* buf, std::str
         return RAD_E_IO;
     }
     return RAD_OK;
+}
+
+static void release_locked_copy(void* p, size_t bytes) {
+#ifdef _WIN32
+    VirtualUnlock(p, bytes);
+    VirtualFree(p, 0, MEM_RELEASE);
+#else
+    ::munlock(p, bytes);
+    ::munmap(p, bytes);
+#endif
 }
 
 int table_copy_fill(const RadFile& file, const uint8_t* src, int64_t n, int64_t foff,
@@ -71,6 +89,15 @@ int table_copy_make(const RadFile& file, const uint8_t* src, int64_t n, int64_t 
     *out = TableCopy{};
     const size_t huge = (size_t)2 << 20;
     const size_t sz = ((size_t)n + huge - 1) & ~(huge - 1);
+#ifdef _WIN32
+    void* m = VirtualAlloc(nullptr, sz, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!m) { *why = fmt("VirtualAlloc: %lu", GetLastError()); return RAD_E_NOMEM; }
+    if (!VirtualLock(m, sz)) {
+        *why = fmt("VirtualLock refused %s: %lu", humanb((int64_t)sz).c_str(), GetLastError());
+        VirtualFree(m, 0, MEM_RELEASE);
+        return RAD_E_NOMEM;
+    }
+#else
     void* m = ::mmap(nullptr, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
                      -1, 0);
     if (m == MAP_FAILED) {
@@ -83,10 +110,10 @@ int table_copy_make(const RadFile& file, const uint8_t* src, int64_t n, int64_t 
         ::munmap(m, sz);
         return RAD_E_NOMEM;
     }
+#endif
     const int rc = table_copy_fill(file, src, n, foff, static_cast<uint8_t*>(m), why);
     if (rc != RAD_OK) {
-        ::munlock(m, sz);
-        ::munmap(m, sz);
+        release_locked_copy(m, sz);
         return rc;
     }
     out->base = m;
@@ -99,6 +126,10 @@ int table_file_open(const RadFile& file, const uint8_t* src, int64_t n, int64_t 
     if (!out || !filled || !why || !src || n <= 0 || path.empty()) return RAD_E_INVAL;
     *out = TableCopy{};
     *filled = false;
+#ifdef _WIN32
+    *why = "file-backed n-gram placement directories require Linux";
+    return RAD_E_UNSUPPORTED;
+#else
     struct stat st;
     if (::stat(path.c_str(), &st) != 0 || st.st_size != n) {
         const std::string tmp = path + ".part";
@@ -155,12 +186,12 @@ int table_file_open(const RadFile& file, const uint8_t* src, int64_t n, int64_t 
     }
     *out = TableCopy{ m, (size_t)n };
     return RAD_OK;
+#endif
 }
 
 void table_copy_free(TableCopy* c) {
     if (!c || !c->base) return;
-    ::munlock(c->base, c->bytes);
-    ::munmap(c->base, c->bytes);
+    release_locked_copy(c->base, c->bytes);
     *c = TableCopy{};
 }
 

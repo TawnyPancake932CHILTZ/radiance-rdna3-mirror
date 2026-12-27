@@ -1,7 +1,6 @@
 /* mirror.cpp -- see mirror.h. */
 #include "kvstream/mirror.h"
 
-#include <sys/mman.h>
 
 #include "kvstream/plan.h"
 

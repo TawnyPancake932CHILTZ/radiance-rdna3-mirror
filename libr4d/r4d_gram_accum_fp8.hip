@@ -230,8 +230,8 @@ extern "C" int r4d_gram_accum_fp8_tile(void) { return kTile; }
 //   h  [K][K]                f32,  `h_ld` elements a row (0 = K), read and written; with `upper`
 //                            only the 64-wide tiles on or above the diagonal are added to
 namespace {
-int gram_accum_codes(bool i8, long q, long s, long h, int M, int K, int grp, int q_ld, int s_ld,
-                     int h_ld, int upper, long stream) {
+int gram_accum_codes(bool i8, int64_t q, int64_t s, int64_t h, int M, int K, int grp, int q_ld, int s_ld,
+                     int h_ld, int upper, int64_t stream) {
     if (!q || !s || !h) return -1;
     if (M <= 0 || K <= 0) return -2;
     if (K % 4) return -3;                       // a staging slot is one dword of four codes
@@ -255,21 +255,21 @@ int gram_accum_codes(bool i8, long q, long s, long h, int M, int K, int grp, int
 }
 }  // namespace
 
-extern "C" int r4d_gram_accum_fp8(long q, long s, long h, int M, int K, int grp,
-                                  int q_ld, int s_ld, int h_ld, int upper, long stream) {
+extern "C" int r4d_gram_accum_fp8(int64_t q, int64_t s, int64_t h, int M, int K, int grp,
+                                  int q_ld, int s_ld, int h_ld, int upper, int64_t stream) {
     return gram_accum_codes(false, q, s, h, M, K, grp, q_ld, s_ld, h_ld, upper, stream);
 }
 
 //   q  [M][K]                int8, otherwise as r4d_gram_accum_fp8
-extern "C" int r4d_gram_accum_i8(long q, long s, long h, int M, int K, int grp,
-                                 int q_ld, int s_ld, int h_ld, int upper, long stream) {
+extern "C" int r4d_gram_accum_i8(int64_t q, int64_t s, int64_t h, int M, int K, int grp,
+                                 int q_ld, int s_ld, int h_ld, int upper, int64_t stream) {
     return gram_accum_codes(true, q, s, h, M, K, grp, q_ld, s_ld, h_ld, upper, stream);
 }
 
 //   a  [M][K]                bf16, `a_ld` elements a row (0 = K)
 //   h  [K][K]                f32,  `h_ld` elements a row (0 = K), read and written; `upper` as above
-extern "C" int r4d_gram_accum_bf16(long a, long h, int M, int K, int a_ld, int h_ld, int upper,
-                                   long stream) {
+extern "C" int r4d_gram_accum_bf16(int64_t a, int64_t h, int M, int K, int a_ld, int h_ld, int upper,
+                                   int64_t stream) {
     if (!a || !h) return -1;
     if (M <= 0 || K <= 0) return -2;
     if (K % 4) return -3;                       // a staging slot is four elements of one row
@@ -309,7 +309,7 @@ extern "C" int r4d_rad_gram_accum(const RadArgs* a, RadStream s) {
     if (qp < 0 || sp < 0 || hp < 0) return R4D_NO(RAD_E_STRIDE);
     const int e = gram_accum_codes(q->dtype == RAD_I8, r4d_addr(q), r4d_addr(sc), r4d_addr(h),
                                    (int)M, (int)K, (int)grp, (int)qp, (int)sp, (int)hp,
-                                   (int)r4d_geti_or(a, "upper", 0), (long)(uintptr_t)s);
+                                   (int)r4d_geti_or(a, "upper", 0), (int64_t)(uintptr_t)s);
     return e == 0 ? RAD_OK : RAD_E_SHAPE;
 }
 
@@ -328,6 +328,6 @@ extern "C" int r4d_rad_gram_accum_bf16(const RadArgs* a, RadStream s) {
     const long long xp = r4d_row_pitch(x), hp = r4d_row_pitch(h);
     if (xp < 0 || hp < 0) return R4D_NO(RAD_E_STRIDE);
     const int e = r4d_gram_accum_bf16(r4d_addr(x), r4d_addr(h), (int)M, (int)K, (int)xp, (int)hp,
-                                      (int)r4d_geti_or(a, "upper", 0), (long)(uintptr_t)s);
+                                      (int)r4d_geti_or(a, "upper", 0), (int64_t)(uintptr_t)s);
     return e == 0 ? RAD_OK : R4D_NO(RAD_E_SHAPE);
 }

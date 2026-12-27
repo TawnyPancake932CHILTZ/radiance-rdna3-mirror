@@ -34,10 +34,10 @@ __constant__ int r4d_dq_koff[8] = {0, 8, 1, 9, 2, 10, 3, 11};
 __global__ __launch_bounds__(R4D_DQ_THREADS) void r4d_dequant_w4_bf16_kernel(
     const unsigned* __restrict__ Wq, const unsigned* __restrict__ Ws,
     __hip_bfloat16* __restrict__ Out, int N, int K, int group, int twos) {
-  const long total = (long)N * K / 8;                 // one thread per packed dword
+  const int64_t total = (int64_t)N * K / 8;                 // one thread per packed dword
   const int nkb = K / R4D_DQ_KPB, ng = K / group;
-  for (long idx = blockIdx.x * (long)blockDim.x + threadIdx.x; idx < total;
-       idx += (long)gridDim.x * blockDim.x) {
+  for (int64_t idx = blockIdx.x * (int64_t)blockDim.x + threadIdx.x; idx < total;
+       idx += (int64_t)gridDim.x * blockDim.x) {
     // [t][kb][lh][r][s]
     const int s  = (int)(idx & 3);
     const int r  = (int)((idx >> 2) & 15);
@@ -65,13 +65,13 @@ __global__ __launch_bounds__(R4D_DQ_THREADS) void r4d_dequant_w4_bf16_kernel(
   }
 }
 
-void r4d_dequant_w4_bf16(long wq, long ws, long out, int N, int K, int group, int twos,
-                         long stream) {
+void r4d_dequant_w4_bf16(int64_t wq, int64_t ws, int64_t out, int N, int K, int group, int twos,
+                         int64_t stream) {
   if (N % 16) throw std::runtime_error("r4d dequant_w4_bf16: N must be a multiple of 16");
   if (K % R4D_DQ_KPB) throw std::runtime_error("r4d dequant_w4_bf16: K must be a multiple of 64");
   if (group < 1 || K % group) throw std::runtime_error(
       "r4d dequant_w4_bf16: group must divide K");
-  const long total = (long)N * K / 8;
+  const int64_t total = (int64_t)N * K / 8;
   const int blocks = (int)((total + R4D_DQ_THREADS - 1) / R4D_DQ_THREADS);
   hipLaunchKernelGGL(r4d_dequant_w4_bf16_kernel, dim3(blocks < 65535 ? blocks : 65535),
                      dim3(R4D_DQ_THREADS), 0, (hipStream_t)stream, (const unsigned*)wq,
@@ -102,7 +102,7 @@ extern "C" int r4d_rad_dequant_w4(const RadArgs* a, RadStream s) {
 
     R4D_TRY("dequant_w4_bf16",
         r4d_dequant_w4_bf16(r4d_addr(wq), r4d_addr(ws), r4d_addr(y),
-                            (int)N, (int)K, (int)group, (int)twos, (long)(uintptr_t)s));
+                            (int)N, (int)K, (int)group, (int)twos, (int64_t)(uintptr_t)s));
     return RAD_OK;
 }
 

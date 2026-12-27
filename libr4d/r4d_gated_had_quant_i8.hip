@@ -35,7 +35,7 @@ template <int HAD, int MODE, int THR>
 __global__ __launch_bounds__(THR) void r4d_gated_had_quant_i8_kernel(
     const __hip_bfloat16* __restrict__ G, const __hip_bfloat16* __restrict__ U,
     signed char* __restrict__ Q, float* __restrict__ S,
-    int K, long gstride, long ustride, float rnorm) {
+    int K, int64_t gstride, int64_t ustride, float rnorm) {
   constexpr int VPL = HAD / 32, NW = THR / 32;
   extern __shared__ float lds[];
   float* red = lds + K;
@@ -135,7 +135,7 @@ extern "C" int r4d_rad_gated_had_quant_i8(const RadArgs* args, RadStream stream)
   const int thr = r4d_act_threads((int)M, (int)K);
   const size_t shmem = (size_t)K * sizeof(float) + (thr / 32) * sizeof(float);
   if (shmem > 65536) return R4D_NO(RAD_E_SCRATCH);
-  const long gs = (long)(a_stride ? a_stride : K), us = (long)(b_stride ? b_stride : K);
+  const int64_t gs = (int64_t)(a_stride ? a_stride : K), us = (int64_t)(b_stride ? b_stride : K);
   const float rn = 1.f / sqrtf((float)had);
 #define R4D_GHQ_LAUNCH(H, MD, T) hipLaunchKernelGGL((r4d_gated_had_quant_i8_kernel<H, MD, T>), \
     dim3((int)M), dim3(T), shmem, (hipStream_t)stream, pa, pb, (signed char*)r4d_wp(q), \

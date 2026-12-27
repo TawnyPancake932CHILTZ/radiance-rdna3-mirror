@@ -15,13 +15,17 @@
  */
 #pragma once
 #include "fleet/config.h"
+#include "runtime/step_observer.h"
 
+#include <functional>
+#include <memory>
 #include <string>
 
 namespace rad::fleet {
 
 /* Serve every model until SIGINT or SIGTERM. The process's exit code. */
-int run(FleetConfig& fc);
+using ObserverFactory = std::function<std::unique_ptr<StepObserver>(const Config&)>;
+int run(FleetConfig& fc, ObserverFactory observer_factory = {});
 
 /* The keys this build reads but does not act on yet, as one message naming them by YAML path, or
  * "". A file setting them is refused rather than half-honoured. */

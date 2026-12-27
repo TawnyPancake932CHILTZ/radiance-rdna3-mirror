@@ -82,9 +82,9 @@
 #include <algorithm>
 
 /* The wave-matrix arm's launcher, in r3d_gemm_bf16_nt_m16_wmma.hip: the row's `impl` point 1. */
-extern "C" int r3d_gemm_nt_bf16_m16_wmma(long a, long b, long y, int M, int N, int K, int a_ld,
-                                         int y_ld, int sk, int wv, int nt, long scratch,
-                                         long stream);
+extern "C" int r3d_gemm_nt_bf16_m16_wmma(int64_t a, int64_t b, int64_t y, int M, int N, int K, int a_ld,
+                                         int y_ld, int sk, int wv, int nt, int64_t scratch,
+                                         int64_t stream);
 
 namespace {
 
@@ -245,8 +245,8 @@ __global__ __launch_bounds__(kBlockThreads) R3D_WAVES(8) void gemm_split_reduce(
  * weight load's lowering (see the file header), and `scratch` is the f32 partial arena,
  * sk * M * N * 4 bytes, required when sk > 1. Returns 0, -1 a null pointer, -2 an unsupported
  * shape, -3 an unreadable pitch, -4 the HIP launch failed. */
-extern "C" int r3d_gemm_nt_bf16_m16(long a, long b, long y, int M, int N, int K, int a_ld,
-                                    int y_ld, int sk, int wv, int nt, long scratch, long stream)
+extern "C" int r3d_gemm_nt_bf16_m16(int64_t a, int64_t b, int64_t y, int M, int N, int K, int a_ld,
+                                    int y_ld, int sk, int wv, int nt, int64_t scratch, int64_t stream)
 {
     if (!a || !b || !y) return -1;
     if (M < 1 || N < 1 || K < 1) return -2;
@@ -343,7 +343,7 @@ extern "C" int r3d_rad_gemm_nt_bf16_m16(const RadArgs* a, RadStream s)
          * the arena goes across whenever the row asked for one. */
         const int e = r3d_gemm_nt_bf16_m16_wmma(r3d_addr(A), r3d_addr(B), r3d_addr(Y), (int)M,
                                                 (int)N, (int)K, (int)a_ld, (int)y_ld, c.sk, c.wv,
-                                                c.nt, (long)(uintptr_t)a->scratch, (long)(uintptr_t)s);
+                                                c.nt, (int64_t)(uintptr_t)a->scratch, (int64_t)(uintptr_t)s);
         if (e == 0) return RAD_OK;
         return R3D_NO(e == -1 ? RAD_E_INVAL : e == -2 ? RAD_E_SHAPE
                                         : e == -3 ? RAD_E_STRIDE : RAD_E_DEVICE);
@@ -361,8 +361,8 @@ extern "C" int r3d_rad_gemm_nt_bf16_m16(const RadArgs* a, RadStream s)
 
     const int e = r3d_gemm_nt_bf16_m16(r3d_addr(A), r3d_addr(B), r3d_addr(Y), (int)M, (int)N,
                                        (int)K, (int)a_ld, (int)y_ld, sk, wv, c.nt,
-                                       (long)(uintptr_t)(sk > 1 ? a->scratch : nullptr),
-                                       (long)(uintptr_t)s);
+                                       (int64_t)(uintptr_t)(sk > 1 ? a->scratch : nullptr),
+                                       (int64_t)(uintptr_t)s);
     if (e == 0) return RAD_OK;
     return R3D_NO(e == -1 ? RAD_E_INVAL : e == -2 ? RAD_E_SHAPE
                         : e == -3 ? RAD_E_STRIDE : RAD_E_DEVICE);

@@ -78,6 +78,7 @@
 #endif
 
 #include <cstdlib>
+#include <cstdio>
 #include <arch/rad_arch.h>
 #include <arch/rad_block_attn_gated_fp8.h>
 #include <arch/rad_block_gdn_fp8.h>
@@ -87,6 +88,7 @@
 #include <arch/rad_block_moe_fp8.h>
 #endif
 #include <arch/rad_block_mtp_fp8.h>
+#include <arch/rad_mtp_head_policy.h>
 #include <arch/rad_block_dflash2.h>
 #include <arch/rad_block_vit.h>
 
@@ -219,6 +221,8 @@ struct Model {
     int        n_vcls = 0;
     rad_weight w_vw[MAX_VCLS] = {}, w_vs[MAX_VCLS] = {}, w_vi[MAX_VCLS] = {}, w_vrow = 0;
     int64_t    vcls_rows[MAX_VCLS] = {};
+    DenseFP8 mx_head{};
+    Mxfp4Logits mx_logits{};
     rad_op op_embed = 0, op_embed_ar = 0, op_final_norm = 0, op_gather = 0, op_logits = 0;
     /* Set by a plugin built over this one whose head answers a request from its words
      * (RadBatch::plugin_words): a `fill` of the logits rows that plugin declared. A step every
@@ -1009,7 +1013,22 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
                           RAD_SHARD_ROW, grp_model());
     } else {
         /* Row-sharded with the vocabulary: g.n_vocab is this rank's share (rad_arch.h). */
-        m.w_lm_head = decl_w(b, nm.f("output.weight"),
+        RadEncoding head_enc{};
+        if (weight_enc(b, nm.f("output.weight"), &head_enc) && linear_is_mxfp4(head_enc)) {
+            if (g.n_vocab % 16 || g.n_embd % RAD_FP8_BLOCK || m.n_taps > 0) {
+                fprintf(stderr, "experimental MXFP4 target head needs whole native tiles and no DFlash; no fallback\n");
+                return RAD_E_INVAL;
+            }
+            m.mx_head.mx = true;
+            m.mx_head.w = decl_view(b, nm.f("output.weight"), nullptr, "codes", RAD_FP4E2M1,
+                                   {g.n_vocab, g.n_embd}, RAD_ACCESS_VOCAB, RAD_SHARD_ROW, grp_model());
+            m.mx_head.s = decl_view(b, nm.f("output.scale"), nm.f("output.weight"), "scale", RAD_E8M0,
+                                   {g.n_vocab, g.n_embd / RAD_MX_GROUP}, RAD_ACCESS_VOCAB, RAD_SHARD_ROW, grp_model());
+            m.mx_head.ref = decl_view(b, nm.f("output.ref"), nm.f("output.weight"), "scale", RAD_E8M0,
+                                     {g.n_vocab, g.n_embd / RAD_MX_GROUP}, RAD_ACCESS_VOCAB, RAD_SHARD_ROW, grp_model());
+            if (!m.mx_head.w || !m.mx_head.s || !m.mx_head.ref) return RAD_E_INVAL;
+            m.w_lm_head = m.mx_head.w;
+        } else m.w_lm_head = decl_w(b, nm.f("output.weight"),
                              weight_codes_dtype(b, nm.f("output.weight"), RAD_BF16),
                              {g.n_vocab, g.n_embd}, RAD_ACCESS_VOCAB, RAD_SHARD_ROW, grp_model());
     }
@@ -1074,7 +1093,8 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
      * `aw.cos_sin` is cleared and every attention block uses its unfused norm + rope pair. Its band
      * is the fused prologue's (qk_fuse_rows), so a step the prologue does not serve (a prefill
      * chunk, where the fill's grid is one block per token) issues no fill either. */
-    m.op_rope_cs = rw(b, decl_rotary(b, g, "rope_table",
+    if (rad_op_declared(b, "rope_table"))
+        m.op_rope_cs = rw(b, decl_rotary(b, g, "rope_table",
                          RAD_PARAMS(RAD_RANGE("M", 1, qk_fuse_rows(g)), RAD_INT("rot", m.n_rot),
                                     RAD_F64("theta", g.theta), RAD_F64("scale", g.rope_scale),
                                     RAD_STR("dtype", "f32")),
@@ -1255,7 +1275,10 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
                          RAD_NOWEIGHTS),
                      {m.a_h.x}, {m.b_hout});
 
-    m.op_logits = m.n_vcls
+    if (m.mx_head.mx) {
+        RAD_ARCH_TRY(m.mx_logits.declare(b, nm, g, "target_mx_logits", m.mx_head, m.b_hout, m.b_logits));
+        m.op_logits = m.mx_logits.cast;
+    } else m.op_logits = m.n_vcls
         ? rw(b, RAD_OP(b, "logits_gemm_vocab",
                  RAD_PARAMS(RAD_RANGE("M", 1, g.max_logit_rows), RAD_INT("n_vocab", g.n_vocab),
                             RAD_INT("n_embd", g.n_embd), RAD_STR("dtype", g.dtype),
@@ -1280,8 +1303,9 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
      *
      * Also only when there is no DFlash2 drafter (`n_taps` == 0): a deployment drafts with one,
      * and DFlash2 (one forward per block rather than one per token) is the better one here. */
-    /* (A vocabulary-weighted head has no output.weight for the draft head to read.) */
-    if (nextn > 0 && g.max_spec > 0 && m.n_taps == 0 && !m.n_vcls) {
+    /* A vocabulary-weighted target can draft with its own U2 projection. Target
+     * verification still uses the vocabulary-weighted output declared above. */
+    if (nextn > 0 && g.max_spec > 0 && m.n_taps == 0 && (!m.n_vcls || !QWEN35_MOE)) {
         /* Sized at max_tok, not max_logit_rows: a draft round is one row per sequence, but the
          * history pass that fills the head's own K and V is one row per token over a whole prefill
          * chunk (26 MiB at a 512-token chunk, beside 477 MiB of head weights). */
@@ -1290,10 +1314,32 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         m.b_mtp_c = decl_b(b, nm.f("mtp_c"), g.act_dtype, {g.max_tok, 2 * g.n_embd});
         m.b_mtp_x = decl_b(b, nm.f("mtp_x"), g.act_dtype, {g.max_tok, g.n_embd});
 
-        /* The 2-bit draft head's working set, at max_logit_rows, since only a draft round (one row
-         * per sequence) uses it. `mtp_dsum` is quant_act_i8's group-major
-         * [n_embd/128][ceil(M/16)*16] plane, first dimension the K group, not the token. */
-        if (mtp_draft_head_q2(b, nm.f("mtp.draft_head.weight"), nm.ckpt("lm_head.weight"))) {
+        /* The 2-bit draft head's working set, at max_logit_rows: only a DRAFT round reaches any of
+         * it, and a draft round is one row a sequence. `mtp_dsum` is the odd one -- it is
+         * quant_act_i8's group-major [n_embd/128][ceil(M/16)*16] plane, so its first dimension is
+         * the K group and not the token. */
+        const bool has_u2_head = mtp_draft_head_q2(b, nm.f("mtp.draft_head.weight"), nm.ckpt("lm_head.weight"));
+        const int head_choice = mtp_head_choice(std::getenv("KVMEM_RAD_MTP_HEAD"), has_u2_head);
+        if (head_choice < 0) {
+            rad_note(b, "invalid KVMEM_RAD_MTP_HEAD: expected auto or shared");
+            return RAD_E_INVAL;
+        }
+        if (m.n_vcls && head_choice != 1) {
+            rad_note(b, "MTP with a vocabulary-weighted target requires mtp.draft_head.weight in U2 and KVMEM_RAD_MTP_HEAD=auto");
+            std::fprintf(stderr, "E MTP with a vocabulary-weighted target requires a dedicated U2 draft head (policy auto)\n");
+            return RAD_E_INVAL;
+        }
+        rad_note(b, "KVMEM_MTP_HEAD policy=%s resolved=%s available_u2=%d",
+                 std::getenv("KVMEM_RAD_MTP_HEAD") ? std::getenv("KVMEM_RAD_MTP_HEAD") : "auto",
+                 head_choice ? "u2" : "shared", (int)has_u2_head);
+        // rad_note is retained in graph notes, but is not printed by normal
+        // server startup. Expose the explicit experimental override for audit;
+        // never infer the selected path solely from the launcher's environment.
+        if (std::getenv("KVMEM_RAD_MTP_HEAD"))
+            std::fprintf(stderr, "I KVMEM_MTP_HEAD policy=%s resolved=%s available_u2=%d\n",
+                         std::getenv("KVMEM_RAD_MTP_HEAD"), head_choice ? "u2" : "shared",
+                         (int)has_u2_head);
+        if (head_choice == 1) {
             const int64_t dmpad = ((g.max_logit_rows + 15) / 16) * 16;
             m.b_mtp_dq   = decl_b(b, nm.f("mtp_dq"),   RAD_I8,   {g.max_logit_rows, g.n_embd});
             m.b_mtp_ds   = decl_b(b, nm.f("mtp_ds"),   RAD_F32,  {g.max_logit_rows, 1});
@@ -1311,6 +1357,17 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
          * prefill. */
         AttnGatedFP8::Wire tw_attn = aw; tw_attn.x = m.b_mtp_x;
         Ffn::Wire          tw_mlp  = mw; tw_mlp.x  = m.b_mtp_x;
+#if QWEN35_W8A8 && !QWEN35_MOE
+        if (m.n_vcls) {
+            /* A vocab-class target's MTP may use MXFP4 while the target uses
+             * rotated int8. Use the existing E4M3 producer planes for MTP;
+             * int8 MTP linears can still quantise the produced bf16 plane. */
+            tw_attn.h.q8_fed = tw_attn.h.q8_rot = false;
+            tw_attn.attn.q8_fed = tw_attn.attn.q8_rot = false;
+            tw_mlp.h.q8_fed = tw_mlp.h.q8_rot = false;
+            tw_mlp.ffn.q8_fed = tw_mlp.ffn.q8_rot = false;
+        }
+#endif
 
         MtpHead::Wire tw{};
         tw.src = m.a_h.x;   tw.hout = m.b_mtp_h; tw.logits = m.b_logits;
@@ -1359,7 +1416,7 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         RAD_ARCH_TRY(rad_bind_layer_kv(b, (int)m.n_main, m.kv_full));
         m.mtp.media = m.media;
         RAD_ARCH_TRY(m.mtp.declare(b, nm, g, (int)m.n_main, m.kv_full, m.n_rot, m.w_tok,
-                                   m.w_lm_head, final_wadd, tw, ts));
+                                   m.w_lm_head, final_wadd, tw, ts, m.mx_head.mx ? &m.mx_head : nullptr));
         m.have_mtp = true;
 
         /* Serial drafter: `max_spec` dependent passes, each embedding the last one's proposal.
@@ -1431,6 +1488,7 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
 
 /* The lm_head over the gathered rows: the one weight, or a vocabulary-weighted head's classes. */
 static void issue_logits(RadCtx* c, const Model& m, int n) {
+    if (m.mx_logits.enabled) { m.mx_logits.step(c, n); return; }
     if (!m.n_vcls) {
         RAD_ISSUE_N(c, m.op_logits, n, brows(m.b_hout, n), RAD_W(m.w_lm_head),
                     brows(m.b_logits, n));
@@ -1547,6 +1605,7 @@ static void pipe_hand(void* u, int64_t r0, int64_t n) {
  * step's stream ahead of every layer from the pinned table, whose rows never change, so a captured
  * step replays the same copy. */
 static const int32_t* pipe_ready(RadCtx* c, const RadBatch* batch, Model& m, bool* failed) {
+    if (rad_kv_observing(c)) return nullptr;
     const int64_t T = batch->n_tok;
     if (!m.pipe_on || !m.b_pipe_cu || T < kPipeMinRows || T > m.g.max_tok ||
         batch->phase != RAD_PHASE_PREFILL)

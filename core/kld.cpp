@@ -13,13 +13,20 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#ifdef _WIN32
+#include <direct.h>
+#endif
 #include <limits>
 #include <map>
 #include <thread>
 
 #include <fcntl.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include "platform/windows_fd.h"
+#else
 #include <unistd.h>
+#endif
 
 namespace rad {
 
@@ -39,7 +46,7 @@ uint64_t fnv1a(const void* p, size_t n, uint64_t h = 1469598103934665603ull) {
 bool pwrite_all(int fd, const void* p, size_t n, int64_t off) {
     const auto* b = static_cast<const char*>(p);
     while (n) {
-        const ssize_t w = ::pwrite(fd, b, n, (off_t)off);
+        const ssize_t w = ::pwrite(fd, b, n, off);
         if (w < 0 && errno == EINTR) continue;
         if (w <= 0) return false;
         b += w; n -= (size_t)w; off += w;
@@ -50,7 +57,7 @@ bool pwrite_all(int fd, const void* p, size_t n, int64_t off) {
 bool pread_all(int fd, void* p, size_t n, int64_t off) {
     auto* b = static_cast<char*>(p);
     while (n) {
-        const ssize_t r = ::pread(fd, b, n, (off_t)off);
+        const ssize_t r = ::pread(fd, b, n, off);
         if (r < 0 && errno == EINTR) continue;
         if (r <= 0) return false;
         b += r; n -= (size_t)r; off += r;
@@ -59,7 +66,7 @@ bool pread_all(int fd, void* p, size_t n, int64_t off) {
 }
 
 bool write_file(const std::string& path, const void* p, size_t n) {
-    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) return false;
     const bool ok = pwrite_all(fd, p, n, 0);
     return ::close(fd) == 0 && ok;
@@ -67,14 +74,14 @@ bool write_file(const std::string& path, const void* p, size_t n) {
 
 /* A file of exactly `bytes`, sparse until its rows are written. */
 int create_sized(const std::string& path, int64_t bytes) {
-    const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
+    const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) return -1;
-    if (::ftruncate(fd, (off_t)bytes) != 0) { ::close(fd); return -1; }
+    if (::ftruncate(fd, bytes) != 0) { ::close(fd); return -1; }
     return fd;
 }
 
 int open_sized(const std::string& path, int64_t bytes) {
-    const int fd = ::open(path.c_str(), O_RDONLY);
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     struct stat st{};
     if (::fstat(fd, &st) != 0 || (int64_t)st.st_size != bytes) { ::close(fd); return -2; }
@@ -85,7 +92,11 @@ std::string now_iso() {
     char buf[32];
     const std::time_t t = std::time(nullptr);
     std::tm tm{};
+#ifdef _WIN32
+    gmtime_s(&tm, &t);
+#else
     gmtime_r(&t, &tm);
+#endif
     std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", &tm);
     return buf;
 }
@@ -344,7 +355,11 @@ int Kld::record_into(const std::string& dir, int64_t n_vocab, const std::string&
     size_rows();
     /* Never overwrite a reference; a directory without a manifest is an interrupted run and is
      * reused. */
+#ifdef _WIN32
+    ::_mkdir(dir_.c_str());
+#else
     ::mkdir(dir_.c_str(), 0755);
+#endif
     struct stat st{};
     if (::stat((dir_ + "/kld.json").c_str(), &st) == 0) {
         RAD_ERR("kld: %s already holds a reference; record into a new directory", dir_.c_str());

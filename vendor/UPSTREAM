@@ -664,3 +664,7 @@ headings name the removed patch files, whose diffs are in git history.
       connection closes with the unread bytes still on it. Tests: transport_test
       (a_stalled_drain_dies_on_its_deadline, a_refusal_closes_the_connection,
       the_inflight_body_budget).
+
+Windows standalone v2 port (2026-11-16):
+  0023-json-partial-include-functional.patch adds the direct <functional> dependency
+  for std::function, required by the pinned Windows clang/MSVC headers. No behavior change.

@@ -395,6 +395,9 @@ public:
     void cache_reserved_block(int32_t group, int32_t block);
     /* Releases the cache's reference on a marked block, or a reservation's on any other. */
     void release_block(int32_t group, int32_t block);
+    // At an exclusive engine boundary, reserve bookkeeping before a transaction
+    // takes page references. Publication/abort then need no host allocation.
+    int reserve_release_space(int32_t group, uint64_t count);
     int32_t block_refcount(int32_t group, int32_t block) const;
     /* Blocks only the cache holds: marked, at refcount one. This is what an eviction would free.
      * Maintained at every refcount change because it is read under the scheduler's lock, where a
@@ -505,6 +508,15 @@ public:
      * rank 0 tracks sequences, so a follower takes the leader's mark instead of computing one;
      * its slab occupies the same block ids of its own pool. */
     int     follow(const KVManager& leader);
+    /* Adapter-only metadata mirror at a drained scheduler boundary. Native TP
+     * schedules sequence ownership on rank 0 and shares its indices with all
+     * ranks. A per-rank KV adapter may mirror that ownership to address its own
+     * pool, while keeping all device pointers, bytes and allocators rank-local.
+     * Requires equal index geometry and an already synchronized loan. No device
+     * copies/clears are issued or duplicated; the engine owns those operations.
+     * Strong failure guarantee. Ordinary native TP never calls this method. */
+    int mirror_adapter_metadata(const KVManager& leader);
+
 
     /* Blocks of a group the cache may hand out: the carve less the loan. */
     int64_t live_blocks(int32_t group) const;
@@ -562,9 +574,39 @@ public:
      * so the mapping above holds for the reference and SeqWindow's rule for the ring. */
     int64_t first_block_pos(uint64_t seq, int32_t group) const;
 
-    /* The first table entry changed since the last call; entries below it are unchanged, and
-     * kNoDirty means none changed. The call clears the mark, so it has one reader: the batch
-     * builder, which stages only the changed tail. An unseen sequence returns 0. */
+    // Full-attention page replacement at a drained engine boundary. Destinations
+    // must already be reserved and filled. Acquires sequence references, then
+    // releases its old references; the caller retains and releases reservations.
+    // All FULL groups publish together. WINDOW groups are not supported here.
+    struct FullTable { int32_t group; std::vector<int32_t> blocks; };
+    // Accepted draft-window bytes are restored by the adapter before publishing
+    // these tables. This operation does not move the logical checkpoint.
+    struct WindowTable { int32_t group; int64_t first; std::vector<int32_t> blocks; };
+    int restore_window_tables(uint64_t seq, int64_t frontier, int64_t floor,
+                              const std::vector<WindowTable>& tables);
+    int publish_full_tables(uint64_t seq, int64_t expected_frontier, int64_t visible_tokens,
+                            const std::vector<FullTable>& tables);
+    // Explicit replay boundary: replace the attention view and rewind its logical
+    // frontier atomically. Caller separately restores recurrent state and retires
+    // the unsampled scheduler step; no in-flight kernels may reference old pages.
+    int rewind_full_tables(uint64_t seq, int64_t expected_frontier, int64_t frontier,
+                           int64_t visible_tokens, const std::vector<FullTable>& tables);
+    // Explicit cache restoration into a fresh sequence (at most its initial
+    // token reserved). Caller proves the cached token prefix, retains every
+    // source page and restores matching recurrent state before any dispatch.
+    int restore_full_tables(uint64_t seq, int64_t expected_frontier, int64_t frontier,
+                            int64_t visible_tokens, const std::vector<FullTable>& tables);
+    int64_t execution_offset(uint64_t seq, int32_t group) const;
+    bool can_ever_fit_for(uint64_t seq, int64_t n_tokens) const;
+    // Sparse execution must never enter the ordinary token-only prefix cache.
+    bool canonical(uint64_t seq) const;
+    uint64_t window_epoch(uint64_t seq) const;
+    int64_t window_floor(uint64_t seq) const;
+
+    /* THE ENTRIES OF A SEQUENCE'S TABLE THAT CHANGED since the last call: every entry below the
+     * returned index is what it was then, and kNoDirty says none changed. The call clears the
+     * mark, so it has exactly one reader -- the batch builder, which stages only the changed tail
+     * of a table the device already holds. A sequence it has not seen answers 0. */
     int64_t take_table_changes(uint64_t seq, int32_t group) const;
     static constexpr int64_t kNoDirty = INT64_MAX;
 
@@ -668,6 +710,11 @@ private:
     struct Seq {
         uint64_t id = 0;
         int64_t  n_tokens = 0;
+        int64_t  full_offset = 0;
+        int64_t  sparse_anchor = 0; // earliest rollback under the current sparse view
+        bool     canonical = true;
+        uint64_t window_epoch = 0;
+        int64_t window_floor = 0;
         std::vector<std::vector<int32_t>> blocks;   /* per group */
         std::vector<int64_t> first_block_pos;       /* WINDOW: token pos of blocks[0] */
         std::vector<SeqWindow> win;                 /* per group: the runtime window, if any */
@@ -770,6 +817,8 @@ private:
     int  grow_for(int32_t g, int64_t blocks);
     void note_held(int32_t g, int32_t b, int delta);
     bool      configured_ = false;
+    int replace_full_tables(uint64_t seq, int64_t expected_frontier, int64_t frontier,
+                            int64_t visible_tokens, const std::vector<FullTable>& tables, bool restoring);
     static const std::vector<int32_t> kNoBlocks;
 };
 

@@ -216,6 +216,77 @@ set(R4D_UNITS
   "r4d_keyed|"
 )
 
+set(R4D_PROFILE "all" CACHE STRING "libr4d device kernel profile")
+set_property(CACHE R4D_PROFILE PROPERTY STRINGS all qwen35-dense-tp1)
+if(NOT R4D_PROFILE STREQUAL "all")
+  if(NOT R4D_PROFILE STREQUAL "qwen35-dense-tp1")
+    message(FATAL_ERROR "Unknown R4D_PROFILE=${R4D_PROFILE}")
+  endif()
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "R4D_PROFILE=qwen35-dense-tp1 currently requires Linux")
+  endif()
+  list(LENGTH R4D_GPU_TARGETS _r4d_arch_count)
+  if(NOT _r4d_arch_count EQUAL 1)
+    message(FATAL_ERROR "The narrowed profile requires exactly one RDNA4 GPU target")
+  endif()
+  find_package(Python3 3.10 COMPONENTS Interpreter REQUIRED)
+  set(_r4d_profile_file "${CMAKE_CURRENT_SOURCE_DIR}/profiles/${R4D_PROFILE}.json")
+  file(READ "${_r4d_profile_file}" _r4d_profile_json)
+  # This tiny TU shares the encoder's exact BF16 -> F32 cast. The all profile
+  # already obtains its exports from r4d_encoder_bf16; never compile both.
+  list(APPEND R4D_UNITS "r4d_cast_widen|")
+  string(JSON _r4d_profile_count LENGTH "${_r4d_profile_json}" units)
+  math(EXPR _r4d_profile_last "${_r4d_profile_count} - 1")
+  set(_r4d_selected "")
+  foreach(_r4d_index RANGE ${_r4d_profile_last})
+    string(JSON _r4d_unit GET "${_r4d_profile_json}" units ${_r4d_index})
+    set(_r4d_found FALSE)
+    foreach(_r4d_entry IN LISTS R4D_UNITS)
+      if(_r4d_entry MATCHES "^${_r4d_unit}\\|")
+        list(APPEND _r4d_selected "${_r4d_entry}")
+        set(_r4d_found TRUE)
+      endif()
+    endforeach()
+    if(NOT _r4d_found)
+      message(FATAL_ERROR "Profile names an unknown R4D unit: ${_r4d_unit}")
+    endif()
+    string(JSON _r4d_define_count ERROR_VARIABLE _r4d_define_error
+      LENGTH "${_r4d_profile_json}" unit_defines "${_r4d_unit}")
+    if(NOT _r4d_define_error AND _r4d_define_count GREATER 0)
+      math(EXPR _r4d_define_last "${_r4d_define_count} - 1")
+      foreach(_r4d_define_index RANGE ${_r4d_define_last})
+        string(JSON _r4d_define GET "${_r4d_profile_json}" unit_defines
+          "${_r4d_unit}" ${_r4d_define_index})
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/${_r4d_unit}.hip"
+          APPEND PROPERTY COMPILE_DEFINITIONS "${_r4d_define}")
+      endforeach()
+    endif()
+  endforeach()
+  set(R4D_UNITS ${_r4d_selected})
+  set(_r4d_profile_dir "${CMAKE_CURRENT_BINARY_DIR}/profile-${R4D_PROFILE}")
+  set(_r4d_rocm_args "")
+  if(CMAKE_HIP_COMPILER_ROCM_ROOT)
+    list(APPEND _r4d_rocm_args --rocm-root "${CMAKE_HIP_COMPILER_ROCM_ROOT}")
+  endif()
+  string(TOUPPER "${CMAKE_BUILD_TYPE}" _r4d_build_type)
+  execute_process(
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/generate_profile.py"
+      --source "${CMAKE_CURRENT_SOURCE_DIR}" --profile "${_r4d_profile_file}"
+      --output "${_r4d_profile_dir}" --cxx "${CMAKE_CXX_COMPILER}"
+      --hip "${CMAKE_HIP_COMPILER}" --arch "${R4D_GPU_TARGETS}" ${_r4d_rocm_args}
+      "--cxx-flags=${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${_r4d_build_type}}"
+      "--hip-flags=${CMAKE_HIP_FLAGS} ${CMAKE_HIP_FLAGS_${_r4d_build_type}}"
+    RESULT_VARIABLE _r4d_profile_status OUTPUT_VARIABLE _r4d_profile_report
+    ERROR_VARIABLE _r4d_profile_error)
+  if(NOT _r4d_profile_status EQUAL 0)
+    message(FATAL_ERROR "R4D profile generation failed:\n${_r4d_profile_report}${_r4d_profile_error}")
+  endif()
+  message(STATUS "${_r4d_profile_report}")
+  file(STRINGS "${_r4d_profile_dir}/dependencies.txt" _r4d_profile_dependencies)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_r4d_profile_dependencies})
+  set(R4D_PROFILE_ROWS "${_r4d_profile_dir}/r4d_profile_rows.cpp")
+endif()
+
 set(R4D_SRC "")
 foreach(u ${R4D_UNITS})
   string(REPLACE "|" ";" parts "${u}")
@@ -245,12 +316,20 @@ include(${CMAKE_CURRENT_LIST_DIR}/../cmake/RadSimdLevels.cmake)
 rad_simd_level_objects(r4d_hsimd ${CMAKE_CURRENT_SOURCE_DIR}/r4d_hsimd_kernels.cpp R4D_HSIMD_OBJS
                        DEFINE R4D_HSIMD_LEVEL INCLUDES ${CMAKE_CURRENT_SOURCE_DIR})
 list(APPEND R4D_DECLARATION ${R4D_HSIMD_OBJS})
+if(R4D_PROFILE_ROWS)
+  list(REMOVE_ITEM R4D_DECLARATION r4d_rows.cpp)
+  list(PREPEND R4D_DECLARATION "${R4D_PROFILE_ROWS}")
+endif()
 
 rad_add_plugin(libr4d kernels
   SOURCES     ${R4D_DECLARATION}
   HIP_SOURCES ${R4D_SRC}
   GPU_TARGETS ${R4D_GPU_TARGETS}
   INCLUDES    ${CMAKE_CURRENT_SOURCE_DIR})
+if(R4D_PROFILE_ROWS)
+  # Catch cross-unit references as a link error, before a profiled plugin is installed.
+  target_link_options(libr4d PRIVATE "LINKER:--no-undefined")
+endif()
 
 # Catalogue dump: prints every row and, on a card, calls each launch with a minimal valid input, to
 # catch transcription errors in the constraint table. It dlopens the plugin so an undefined symbol

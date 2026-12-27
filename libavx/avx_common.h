@@ -43,7 +43,15 @@ static inline float sc_pow(float b, float e) { return (float)std::pow((double)b,
 
 #ifdef _OPENMP
 #include <omp.h>
+#ifdef _WIN32
+#include <vector>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <sched.h>
+#endif
 #include <atomic>
 #include <cstdio>
 /* The checker's override, set through avx_par_force (avx_isa.h): 0, or the team size every
@@ -67,6 +75,20 @@ static inline int avx_team_size() {
      * and read on every call (the benchmark lowers it for single-thread figures). */
     static const int cores = [] {
         if (const char* e = std::getenv("OMP_NUM_THREADS"); e && *e) return 0;
+#ifdef _WIN32
+        DWORD_PTR affinity = 0, system = 0;
+        if (!GetProcessAffinityMask(GetCurrentProcess(), &affinity, &system)) return 0;
+        DWORD bytes = 0;
+        GetLogicalProcessorInformation(nullptr, &bytes);
+        if (!bytes) return 0;
+        std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> info(
+            bytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
+        if (!GetLogicalProcessorInformation(info.data(), &bytes)) return 0;
+        int n = 0;
+        for (const auto& cpu : info)
+            if (cpu.Relationship == RelationProcessorCore && (cpu.ProcessorMask & affinity)) ++n;
+        return n;
+#else
         cpu_set_t set;
         if (sched_getaffinity(0, sizeof set, &set) != 0) return 0;
         int n = 0;
@@ -86,6 +108,7 @@ static inline int avx_team_size() {
             n += first == c;
         }
         return n;
+#endif
     }();
     const int asked = omp_get_max_threads();
     return cores > 0 && cores < asked ? cores : asked;

@@ -284,7 +284,7 @@ int r4d_rowtopk_bf16_chunks(int N, int NCH) {
 // The top-R over one rank's slice of a wider plane: `off` is the slice's first global column, and
 // `outp` (optional, 0 for none) is the M*R (int32 id, float value) pair plane an all-gather moves
 // so ranks can agree on a global top-R without gathering the plane.
-static int rowtopk_bf16_sharded_emit(long y, long partial, long outv, long outi, long outp,
+static int rowtopk_bf16_sharded_emit(int64_t y, int64_t partial, int64_t outv, int64_t outi, int64_t outp,
                                      int M, int N, int R, int RC, int NCH, int PT1, int off,
                                      RadStream stream, bool chain = false) {
   int emit_rc = RAD_OK;
@@ -403,7 +403,7 @@ __global__ __launch_bounds__(R4D_TOPK_WAVE) void r4dchain_rowtopk_merge(
 #define R4D_LOGIT_RERANK_PARAMS                                                                 \
     const unsigned short* __restrict__ X, const int* __restrict__ IN,                           \
     const unsigned char* __restrict__ W, int* __restrict__ OI, float* __restrict__ OV,          \
-    float* __restrict__ OP, int R, long K, long voff, long nv, long w_ld
+    float* __restrict__ OP, int R, int64_t K, int64_t voff, int64_t nv, int64_t w_ld
 template <bool I8, uint32_t TB = 0>
 __device__ __forceinline__ void r4d_logit_rerank_body(R4D_LOGIT_RERANK_PARAMS) {
   __shared__ float s_sc[R4D_TOPK_PT2];
@@ -416,7 +416,7 @@ __device__ __forceinline__ void r4d_logit_rerank_body(R4D_LOGIT_RERANK_PARAMS) {
 
   for (int r = wv; r < R; r += R4D_RERANK_WPB) {
     const int  gid = IN[(size_t)m * R + r];
-    const long loc = (long)gid - voff;
+    const int64_t loc = (int64_t)gid - voff;
     const bool own = gid >= 0 && loc >= 0 && loc < nv;
     float acc = 0.0f;
     if (own) {
@@ -438,13 +438,13 @@ __device__ __forceinline__ void r4d_logit_rerank_body(R4D_LOGIT_RERANK_PARAMS) {
       bool vec = false;
       if constexpr (TB == 0) vec = ord && ((size_t)X & 15) == 0 && ((size_t)W & 7) == 0;
       if constexpr (TB == 0) {
-        for (long k0 = 16 * lane; vec && k0 < K; k0 += 512 * R4D_RERANK_U) {
+        for (int64_t k0 = 16 * lane; vec && k0 < K; k0 += 512 * R4D_RERANK_U) {
           uint2 c[R4D_RERANK_U][2];
           uint4 xv[R4D_RERANK_U][2];
           uint32_t sv[R4D_RERANK_U];
 #pragma unroll
           for (int u = 0; u < R4D_RERANK_U; u++) {
-            const long k = k0 + 512 * u;
+            const int64_t k = k0 + 512 * u;
             if (k < K) {
               const uint2* const pc = (const uint2*)(wr + k);
               const uint4* const px = (const uint4*)(xr + k);
@@ -480,14 +480,14 @@ __device__ __forceinline__ void r4d_logit_rerank_body(R4D_LOGIT_RERANK_PARAMS) {
           }
         }
       }
-      for (long k0 = 16 * lane; ord && !vec && k0 < K; k0 += 512) {
+      for (int64_t k0 = 16 * lane; ord && !vec && k0 < K; k0 += 512) {
         float part = 0.0f;
 #pragma unroll
         for (int q = 0; q < 16; q++) {
-          const long k = k0 + q;
+          const int64_t k = k0 + q;
           float c;
           if constexpr (TB != 0) {
-            const long bit = k * (long)TB;
+            const int64_t bit = k * (int64_t)TB;
             const uint32_t wv = (uint32_t)wr[bit >> 3] | (uint32_t)wr[(bit >> 3) + 1] << 8;
             c = (float)tab[(wv >> (bit & 7)) & ((1u << TB) - 1u)];
           } else {
@@ -497,10 +497,10 @@ __device__ __forceinline__ void r4d_logit_rerank_body(R4D_LOGIT_RERANK_PARAMS) {
         }
         acc = fmaf(part, r4d_fp8::bscale(sr[k0 / 128]), acc);
       }
-      for (long k = ord ? K : lane; k < K; k += R4D_TOPK_WAVE) {
+      for (int64_t k = ord ? K : lane; k < K; k += R4D_TOPK_WAVE) {
         float c;
         if constexpr (TB != 0) {
-          const long bit = k * (long)TB;
+          const int64_t bit = k * (int64_t)TB;
           const uint32_t wv = (uint32_t)wr[bit >> 3] | (uint32_t)wr[(bit >> 3) + 1] << 8;
           c = (float)tab[(wv >> (bit & 7)) & ((1u << TB) - 1u)];
         } else {
@@ -548,12 +548,12 @@ void r4d_logit_rerank_kernel(R4D_LOGIT_RERANK_PARAMS) {
 }
 #undef R4D_LOGIT_RERANK_PARAMS
 
-static int logit_rerank_emit(long x, long idx_in, long head, long outi, long outv, long outp,
-                             int M, int R, long K, long voff, long nv, RadStream stream,
+static int logit_rerank_emit(int64_t x, int64_t idx_in, int64_t head, int64_t outi, int64_t outv, int64_t outp,
+                             int M, int R, int64_t K, int64_t voff, int64_t nv, RadStream stream,
                              bool i8, uint32_t tb = 0, bool chain = false) {
   r4d_iqr::Form tf;
   tf.bits = tb;
-  const long w_ld = tb ? (long)r4d_iqr::lm_row(tf, K) : r4d_fp8::lm_row_bytes(K);
+  const int64_t w_ld = tb ? (int64_t)r4d_iqr::lm_row(tf, K) : r4d_fp8::lm_row_bytes(K);
   // R <= PT2 makes the re-sort exact for any scores (one lane holds the whole answer), so it is
   // checked, not clamped.
   if (M < 1 || R < 1 || K < 1 || nv < 1 || R > R4D_TOPK_PT2) return R4D_NO(RAD_E_SHAPE);
@@ -657,7 +657,7 @@ extern "C" int r4d_rad_rowtopk(const RadArgs* a, RadStream stream) {
 
     /* The chained forms at decode heights, where the row resolved with `chain`. */
     const bool ch = r4d_geti_or(a, "chain", 0) != 0 && M <= 64;
-    return rowtopk_bf16_sharded_emit(r4d_addr(x), (long)(uintptr_t)a->scratch, r4d_addr(val),
+    return rowtopk_bf16_sharded_emit(r4d_addr(x), (int64_t)(uintptr_t)a->scratch, r4d_addr(val),
                                      r4d_addr(idx), pairs ? r4d_addr(pairs) : 0,
                                      (int)M, (int)N, (int)R, RC, NCH, PT1, (int)off, stream, ch);
 }
@@ -736,7 +736,7 @@ static int rad_logit_rerank(const RadArgs* a, RadStream stream, bool i8, bool iq
     if (K % 128) return R4D_NO(RAD_E_SHAPE);   /* the scale block; lm_row_bytes assumes it */
 
     return logit_rerank_emit(r4d_addr(x), r4d_addr(in), r4d_addr(w), r4d_addr(idx), r4d_addr(val),
-                             pr ? r4d_addr(pr) : 0, (int)M, (int)R, (long)K, (long)voff, (long)NV,
+                             pr ? r4d_addr(pr) : 0, (int)M, (int)R, (int64_t)K, (int64_t)voff, (int64_t)NV,
                              stream, i8, tb, r4d_geti_or(a, "chain", 0) != 0 && M <= 64);
 }
 extern "C" int r4d_rad_logit_rerank_i8(const RadArgs* a, RadStream stream) {

@@ -462,7 +462,7 @@ __global__ __launch_bounds__(kThreads) void qsa_select_wide_kernel(
         uint32_t* const samp = wide;
         for (int i = t; i < kSamp; i += kThreads) {
             const int  r = i / kSampRun, j = i % kSampRun;
-            const long b = (long)r * (n - kSampRun) / (kSampRuns - 1) + j;
+            const int64_t b = (int64_t)r * (n - kSampRun) / (kSampRuns - 1) + j;
             samp[i] = keyof<Signed>(sc[b], tb[b]);
         }
         __syncthreads();
@@ -1169,8 +1169,8 @@ static inline int64_t par_scratch_bytes(long long topk) {
 //   nsel  [M]            i32
 // Signed selects the key order (keyof), from the op's `signed` parameter.
 template <bool Signed>
-static int r4d_qsa_select_bf16_emit(long score, long bt, long nc, long pos, long cu, long sel,
-                                   long nsel, long seqused, int M, int nb, int topk, int ratio,
+static int r4d_qsa_select_bf16_emit(int64_t score, int64_t bt, int64_t nc, int64_t pos, int64_t cu, int64_t sel,
+                                   int64_t nsel, int64_t seqused, int M, int nb, int topk, int ratio,
                                    int nseq, int s_ld, int t_ld, int o_ld,
                                    void* scratch, long long scratch_bytes, RadStream stream,
                                    bool chain) {
@@ -1207,7 +1207,7 @@ static int r4d_qsa_select_bf16_emit(long score, long bt, long nc, long pos, long
                  (const int32_t*)bt, (const int32_t*)nc, (const int32_t*)pos,                   \
                  (const int32_t*)cu, (int32_t*)sel, (int32_t*)nsel, (int32_t*)seqused,          \
                  nb, topk, ratio, nseq, t_ld, o_ld, nchunk)
-        const bool wide = (long)M * nchunk <= kLocalWideGrid;
+        const bool wide = (int64_t)M * nchunk <= kLocalWideGrid;
         const int  rc = wide ? (chain ? R4D_QLOC(kLocalWideThreads, r4dchain)
                                       : R4D_QLOC(kLocalWideThreads, R4dUnchained))
                              : (chain ? R4D_QLOC(kLocalThreads, r4dchain)

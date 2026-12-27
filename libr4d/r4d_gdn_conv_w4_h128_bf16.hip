@@ -74,15 +74,15 @@ __device__ __forceinline__ bool r4d_has_init(const void* p, int i32, int n) {
 
 template <int HPB, int ABF16, typename WT>
 __global__ __launch_bounds__(HPB * 32)
-void r4d_gdn_conv_prep_kernel(const unsigned short* __restrict__ x, long xpitch,
+void r4d_gdn_conv_prep_kernel(const unsigned short* __restrict__ x, int64_t xpitch,
                               const WT* __restrict__ wgt,
                               const unsigned short* __restrict__ bias,
                               unsigned short* __restrict__ cstate,
-                              long cs_seq, long cs_dim, long cs_tok,
-                              const int* __restrict__ cache_idx, long ci_stride,
+                              int64_t cs_seq, int64_t cs_dim, int64_t cs_tok,
+                              const int* __restrict__ cache_idx, int64_t ci_stride,
                               const void* __restrict__ has_init, int hi_i32,
                               const void* __restrict__ av, const void* __restrict__ bv,
-                              long ab_stride,
+                              int64_t ab_stride,
                               const float* __restrict__ A_log, const float* __restrict__ dt_bias,
                               unsigned short* __restrict__ q, unsigned short* __restrict__ k,
                               unsigned short* __restrict__ v,
@@ -243,10 +243,10 @@ void r4d_gdn_conv_prep_kernel(const unsigned short* __restrict__ x, long xpitch,
 
 template <typename WT>
 static int cp_prep_launch(
-    const void* x, long xpitch, const void* wgt, const void* bias, void* cstate,
-    long cs_seq, long cs_dim, long cs_tok, const void* cache_idx, long ci_stride,
+    const void* x, int64_t xpitch, const void* wgt, const void* bias, void* cstate,
+    int64_t cs_seq, int64_t cs_dim, int64_t cs_tok, const void* cache_idx, int64_t ci_stride,
     const void* has_init, int hi_i32,
-    const void* a, const void* b, long ab_stride, int ab_is_bf16, const void* A_log,
+    const void* a, const void* b, int64_t ab_stride, int ab_is_bf16, const void* A_log,
     const void* dt_bias, void* q, void* k, void* v, void* g, void* beta, const void* cu,
     int N, int T, int H, int Hg, int K, int V, int width, float softplus_thr, void* stream)
 {
@@ -279,10 +279,10 @@ static int cp_prep_launch(
 }
 
 extern "C" int r4d_gdn_conv_prep_w4_h128_bf16(
-    const void* x, long xpitch, const void* wgt, const void* bias, void* cstate,
-    long cs_seq, long cs_dim, long cs_tok, const void* cache_idx, long ci_stride,
+    const void* x, int64_t xpitch, const void* wgt, const void* bias, void* cstate,
+    int64_t cs_seq, int64_t cs_dim, int64_t cs_tok, const void* cache_idx, int64_t ci_stride,
     const void* has_init, int hi_i32,
-    const void* a, const void* b, long ab_stride, int ab_is_bf16, const void* A_log,
+    const void* a, const void* b, int64_t ab_stride, int ab_is_bf16, const void* A_log,
     const void* dt_bias, void* q, void* k, void* v, void* g, void* beta, const void* cu,
     int N, int T, int H, int Hg, int K, int V, int width, float softplus_thr, void* stream)
 {
@@ -293,10 +293,10 @@ extern "C" int r4d_gdn_conv_prep_w4_h128_bf16(
 }
 
 extern "C" int r4d_gdn_conv_prep_w4_h128_bf16_f32wgt(
-    const void* x, long xpitch, const void* wgt, const void* bias, void* cstate,
-    long cs_seq, long cs_dim, long cs_tok, const void* cache_idx, long ci_stride,
+    const void* x, int64_t xpitch, const void* wgt, const void* bias, void* cstate,
+    int64_t cs_seq, int64_t cs_dim, int64_t cs_tok, const void* cache_idx, int64_t ci_stride,
     const void* has_init, int hi_i32,
-    const void* a, const void* b, long ab_stride, int ab_is_bf16, const void* A_log,
+    const void* a, const void* b, int64_t ab_stride, int ab_is_bf16, const void* A_log,
     const void* dt_bias, void* q, void* k, void* v, void* g, void* beta, const void* cu,
     int N, int T, int H, int Hg, int K, int V, int width, float softplus_thr, void* stream)
 {
@@ -314,12 +314,12 @@ extern "C" int r4d_gdn_conv_prep_w4_h128_bf16_f32wgt(
 // ---------------------------------------------------------------------------------------------
 template <int HPB, typename WT>
 __global__ __launch_bounds__(HPB * 32)
-void r4d_gdn_conv_update_kernel(const unsigned short* __restrict__ x, long xpitch,
+void r4d_gdn_conv_update_kernel(const unsigned short* __restrict__ x, int64_t xpitch,
                                 const WT* __restrict__ wgt,
                                 const unsigned short* __restrict__ bias,
                                 unsigned short* __restrict__ cstate,
-                                long cs_seq, long cs_dim, long cs_tok, int state_len_max,
-                                const int* __restrict__ cache_idx, long ci_stride,
+                                int64_t cs_seq, int64_t cs_dim, int64_t cs_tok, int state_len_max,
+                                const int* __restrict__ cache_idx, int64_t ci_stride,
                                 const int* __restrict__ naccept,
                                 unsigned short* __restrict__ q, unsigned short* __restrict__ k,
                                 unsigned short* __restrict__ v,
@@ -458,9 +458,9 @@ void r4d_gdn_conv_update_kernel(const unsigned short* __restrict__ x, long xpitc
 
 template <typename WT>
 static int cu_update_launch(
-    const void* x, long xpitch, const void* wgt, const void* bias, void* cstate,
-    long cs_seq, long cs_dim, long cs_tok, int state_len_max, const void* cache_idx,
-    long ci_stride, const void* num_accepted, void* q, void* k, void* v, const void* cu,
+    const void* x, int64_t xpitch, const void* wgt, const void* bias, void* cstate,
+    int64_t cs_seq, int64_t cs_dim, int64_t cs_tok, int state_len_max, const void* cache_idx,
+    int64_t ci_stride, const void* num_accepted, void* q, void* k, void* v, const void* cu,
     int N, int H, int Hg, int K, int V, int width, int max_query_len, void* stream)
 {
   if (K != CP_HD || V != CP_HD || width != CP_W) return -1;
@@ -469,7 +469,7 @@ static int cu_update_launch(
   while (hpb > 1 && (Hg % hpb || H % hpb)) hpb >>= 1;
   // A decode step has few sequences, so narrow the channel group until the grid covers the
   // device (8 sequences at 8 heads per block would be 40 workgroups for 64 CUs).
-  while (hpb > 1 && (long)N * (units / hpb) < 256) hpb >>= 1;
+  while (hpb > 1 && (int64_t)N * (units / hpb) < 256) hpb >>= 1;
   dim3 grid(N, units / hpb), blk(hpb * 32);
 #define CU_LAUNCH(P)                                                                          \
   hipLaunchKernelGGL((r4d_gdn_conv_update_kernel<P, WT>), grid, blk, 0, (hipStream_t)stream,  \
@@ -489,9 +489,9 @@ static int cu_update_launch(
 }
 
 extern "C" int r4d_gdn_conv_update_w4_h128_bf16(
-    const void* x, long xpitch, const void* wgt, const void* bias, void* cstate,
-    long cs_seq, long cs_dim, long cs_tok, int state_len_max, const void* cache_idx,
-    long ci_stride, const void* num_accepted, void* q, void* k, void* v, const void* cu,
+    const void* x, int64_t xpitch, const void* wgt, const void* bias, void* cstate,
+    int64_t cs_seq, int64_t cs_dim, int64_t cs_tok, int state_len_max, const void* cache_idx,
+    int64_t ci_stride, const void* num_accepted, void* q, void* k, void* v, const void* cu,
     int N, int H, int Hg, int K, int V, int width, int max_query_len, void* stream)
 {
   return cu_update_launch<unsigned short>(x, xpitch, wgt, bias, cstate, cs_seq, cs_dim, cs_tok,
@@ -500,9 +500,9 @@ extern "C" int r4d_gdn_conv_update_w4_h128_bf16(
 }
 
 extern "C" int r4d_gdn_conv_update_w4_h128_bf16_f32wgt(
-    const void* x, long xpitch, const void* wgt, const void* bias, void* cstate,
-    long cs_seq, long cs_dim, long cs_tok, int state_len_max, const void* cache_idx,
-    long ci_stride, const void* num_accepted, void* q, void* k, void* v, const void* cu,
+    const void* x, int64_t xpitch, const void* wgt, const void* bias, void* cstate,
+    int64_t cs_seq, int64_t cs_dim, int64_t cs_tok, int state_len_max, const void* cache_idx,
+    int64_t ci_stride, const void* num_accepted, void* q, void* k, void* v, const void* cu,
     int N, int H, int Hg, int K, int V, int width, int max_query_len, void* stream)
 {
   return cu_update_launch<float>(x, xpitch, wgt, bias, cstate, cs_seq, cs_dim, cs_tok,
@@ -596,12 +596,12 @@ extern "C" int r4d_rad_gdn_conv_prep(const RadArgs* a, RadStream s) {
                                           : r4d_gdn_conv_prep_w4_h128_bf16;
 
     return R4D_RAW(prep(
-        x->data, (long)xpitch, w->data, b ? b->data : nullptr, cst->data,
-        (long)cst->stride[0], (long)cst->stride[1], (long)cst->stride[2],
-        cidx->data, (long)cidx->stride[0], hin ? hin->data : nullptr,
+        x->data, (int64_t)xpitch, w->data, b ? b->data : nullptr, cst->data,
+        (int64_t)cst->stride[0], (int64_t)cst->stride[1], (int64_t)cst->stride[2],
+        cidx->data, (int64_t)cidx->stride[0], hin ? hin->data : nullptr,
         /* has_init element width (see r4d_has_init) */
         hin && (hin->dtype == RAD_I32 || hin->dtype == RAD_U32),
-        ta->data, tb->data, (long)ab_stride, ab_is_bf16,
+        ta->data, tb->data, (int64_t)ab_stride, ab_is_bf16,
         alog->data, dtb->data, q->data, k->data, v->data, g->data, beta->data,
         cu->data, N, (int)T, (int)H, (int)Hg, (int)K, (int)V, width, thr, s));
 }
@@ -665,9 +665,9 @@ extern "C" int r4d_rad_gdn_conv_update(const RadArgs* a, RadStream s) {
     if (width < 2 || mql < 1) return R4D_NO(RAD_E_SHAPE);
 
     return R4D_RAW(update(
-        x->data, (long)xpitch, w->data, b ? b->data : nullptr, cst->data,
-        (long)cst->stride[0], (long)cst->stride[1], (long)cst->stride[2],
-        (int)state_len_max, sidx->data, (long)sidx->stride[0],
+        x->data, (int64_t)xpitch, w->data, b ? b->data : nullptr, cst->data,
+        (int64_t)cst->stride[0], (int64_t)cst->stride[1], (int64_t)cst->stride[2],
+        (int)state_len_max, sidx->data, (int64_t)sidx->stride[0],
         nacc ? nacc->data : nullptr, q->data, k->data, v->data, cu->data,
         N, (int)H, (int)Hg, (int)K, (int)V, width, (int)mql, s));
 }

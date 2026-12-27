@@ -124,7 +124,7 @@ static int g8_prefill_launch(const R4DArgs* a, hipStream_t s) {
 
 // ---- decode ------------------------------------------------------------------------------------
 // The h256/gqa6 split law (r4d_decode_splits).
-extern "C" long GQ_SYM(r4d_attn_decode_gqa, _scratch_bytes)(const R4DArgs* a) {
+extern "C" int64_t GQ_SYM(r4d_attn_decode_gqa, _scratch_bytes)(const R4DArgs* a) {
     return r4d_decode_scratch(a, r4d_decode_splits(a, G8_D_TILE), G8_D_OPT);
 }
 

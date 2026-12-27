@@ -3,6 +3,25 @@
 
 #include "../rad_internal.h"
 
+#ifdef _WIN32
+namespace rad {
+// File-backed n-gram placement uses Linux file locks and GPU file mapping.
+std::string table_share_id(const std::string&, int64_t, int64_t) { return {}; }
+bool table_share_is_ready(const std::string&, const std::string&, int64_t) { return false; }
+int table_share_open(const std::string&, const std::string&, int64_t, TableShare*, std::string* why) {
+    *why = "shared n-gram table mappings require Linux";
+    return RAD_E_UNSUPPORTED;
+}
+int table_share_mark_ready(TableShare*, int64_t, const std::string&, std::string* why) {
+    *why = "shared n-gram table mappings require Linux";
+    return RAD_E_UNSUPPORTED;
+}
+void table_share_close(TableShare*) {}
+int64_t table_share_file_bytes(int64_t n) {
+    return kTableShareHeader + ((n + kTableShareHeader - 1) & ~(kTableShareHeader - 1));
+}
+}
+#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -259,3 +278,4 @@ bool table_share_is_ready(const std::string& dir, const std::string& id, int64_t
 }
 
 }  /* namespace rad */
+#endif

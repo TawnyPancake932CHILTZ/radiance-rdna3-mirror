@@ -33,27 +33,27 @@ template<> __device__ float load_logit<float>(float x) { return x; }
 
 template<typename Logit>
 __global__ __launch_bounds__(kThreads) void markov_score_tiles(
-    const Logit* __restrict__ logits, long logits_pitch,
-    const int* __restrict__ anchor, long anchor_stride,
+    const Logit* __restrict__ logits, int64_t logits_pitch,
+    const int* __restrict__ anchor, int64_t anchor_stride,
     const r4d_u16* __restrict__ pred, const r4d_u16* __restrict__ succ,
-    float* __restrict__ tile_scores, long scores_pitch,
-    int* __restrict__ tile_tokens, long tokens_pitch,
-    const int* __restrict__ out, long out_pitch,
+    float* __restrict__ tile_scores, int64_t scores_pitch,
+    int* __restrict__ tile_tokens, int64_t tokens_pitch,
+    const int* __restrict__ out, int64_t out_pitch,
     int step, int steps, int rank, int vocab, int n_tiles) {
   const int seq = blockIdx.y;
   const int tile = blockIdx.x;
   const int tid = threadIdx.x;
   const int lane = tid & (kWave - 1);
   const int warp = tid / kWave;
-  const int prev = step == 0 ? anchor[(long)seq * anchor_stride]
-                             : out[(long)seq * out_pitch + step - 1];
+  const int prev = step == 0 ? anchor[(int64_t)seq * anchor_stride]
+                             : out[(int64_t)seq * out_pitch + step - 1];
   const bool prev_ok = prev >= 0 && prev < vocab;
 
   __shared__ float s_pred[kMaxRank];
   __shared__ float s_best[kWarps];
   __shared__ int s_token[kWarps];
   for (int r = tid; r < rank; r += kThreads)
-    s_pred[r] = prev_ok ? r4d_bf2f(pred[(long)prev * rank + r]) : 0.0f;
+    s_pred[r] = prev_ok ? r4d_bf2f(pred[(int64_t)prev * rank + r]) : 0.0f;
   __syncthreads();
 
   float warp_best = -INFINITY;
@@ -65,11 +65,11 @@ __global__ __launch_bounds__(kThreads) void markov_score_tiles(
       float dot = 0.0f;
 #pragma unroll 8
       for (int r = lane; r < rank; r += kWave)
-        dot += s_pred[r] * r4d_bf2f(succ[(long)token * rank + r]);
+        dot += s_pred[r] * r4d_bf2f(succ[(int64_t)token * rank + r]);
       dot = r4d_wave_sum(dot);
       if (lane == 0) {
-        const float score = load_logit(logits[(long)seq * steps * logits_pitch +
-                                              (long)step * logits_pitch + token]) + dot;
+        const float score = load_logit(logits[(int64_t)seq * steps * logits_pitch +
+                                              (int64_t)step * logits_pitch + token]) + dot;
         if (score > warp_best || (score == warp_best && token < warp_token)) {
           warp_best = score;
           warp_token = token;
@@ -94,15 +94,15 @@ __global__ __launch_bounds__(kThreads) void markov_score_tiles(
         best_token = token;
       }
     }
-    tile_scores[(long)seq * scores_pitch + tile] = best;
-    tile_tokens[(long)seq * tokens_pitch + tile] = best_token;
+    tile_scores[(int64_t)seq * scores_pitch + tile] = best;
+    tile_tokens[(int64_t)seq * tokens_pitch + tile] = best_token;
   }
 }
 
 __global__ __launch_bounds__(kThreads) void markov_reduce_tiles(
-    const float* __restrict__ tile_scores, long scores_pitch,
-    const int* __restrict__ tile_tokens, long tokens_pitch,
-    int* __restrict__ out, long out_pitch, int step, int n_tiles) {
+    const float* __restrict__ tile_scores, int64_t scores_pitch,
+    const int* __restrict__ tile_tokens, int64_t tokens_pitch,
+    int* __restrict__ out, int64_t out_pitch, int step, int n_tiles) {
   const int seq = blockIdx.x;
   const int tid = threadIdx.x;
   __shared__ float s_best[kThreads];
@@ -111,8 +111,8 @@ __global__ __launch_bounds__(kThreads) void markov_reduce_tiles(
   float best = -INFINITY;
   int best_token = INT_MAX;
   for (int tile = tid; tile < n_tiles; tile += kThreads) {
-    const float score = tile_scores[(long)seq * scores_pitch + tile];
-    const int token = tile_tokens[(long)seq * tokens_pitch + tile];
+    const float score = tile_scores[(int64_t)seq * scores_pitch + tile];
+    const int token = tile_tokens[(int64_t)seq * tokens_pitch + tile];
     if (score > best || (score == best && token < best_token)) {
       best = score;
       best_token = token;
@@ -132,13 +132,13 @@ __global__ __launch_bounds__(kThreads) void markov_reduce_tiles(
     }
     __syncthreads();
   }
-  if (tid == 0) out[(long)seq * out_pitch + step] = s_token[0];
+  if (tid == 0) out[(int64_t)seq * out_pitch + step] = s_token[0];
 }
 
 template<typename Logit>
-int markov_emit(const Logit* logits, long logits_pitch, const int* anchor, long anchor_stride,
-                const r4d_u16* pred, const r4d_u16* succ, float* tile_scores, long scores_pitch,
-                int* tile_tokens, long tokens_pitch, int* out, long out_pitch,
+int markov_emit(const Logit* logits, int64_t logits_pitch, const int* anchor, int64_t anchor_stride,
+                const r4d_u16* pred, const r4d_u16* succ, float* tile_scores, int64_t scores_pitch,
+                int* tile_tokens, int64_t tokens_pitch, int* out, int64_t out_pitch,
                 int sequences, int steps, int rank, int vocab,
                 int n_tiles, RadStream stream) {
   for (int step = 0; step < steps; ++step) {
@@ -205,12 +205,12 @@ static int markov_launch(const RadArgs* a, RadStream stream, uint32_t logits_dty
       !rows_fit(sequences, r4d_row_pitch(tokens), n_tiles, sizeof(int)))
     return R4D_NO(RAD_E_SHAPE);
 
-  return R4D_RAW(markov_emit((const Logit*)logits->data, (long)logits_pitch,
-                             (const int*)anchor->data, (long)anchor_stride,
+  return R4D_RAW(markov_emit((const Logit*)logits->data, (int64_t)logits_pitch,
+                             (const int*)anchor->data, (int64_t)anchor_stride,
                              (const r4d_u16*)pred->data, (const r4d_u16*)succ->data,
-                             (float*)scores->data, (long)r4d_row_pitch(scores),
-                             (int*)tokens->data, (long)r4d_row_pitch(tokens), (int*)out->data,
-                             (long)out_pitch, (int)sequences, (int)steps, (int)rank,
+                             (float*)scores->data, (int64_t)r4d_row_pitch(scores),
+                             (int*)tokens->data, (int64_t)r4d_row_pitch(tokens), (int*)out->data,
+                             (int64_t)out_pitch, (int)sequences, (int)steps, (int)rank,
                              (int)vocab, (int)n_tiles, stream));
 }
 

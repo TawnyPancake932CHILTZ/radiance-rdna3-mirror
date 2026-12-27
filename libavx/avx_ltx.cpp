@@ -15,6 +15,7 @@
 using namespace avx;
 
 namespace {
+constexpr double kLtxPi = 3.14159265358979323846;
 
 /* A product the compiler may not fuse into the add after it (libavx builds with
  * -ffp-contract=fast; libref rounds the product first). */
@@ -65,7 +66,7 @@ AVX_KERNEL(rope_split) {
     if (rows <= 0 || P->rank < 1) return RAD_E_SHAPE;
     std::vector<float> freq((size_t)steps);
     for (int64_t k = 0; k < steps; ++k)
-        freq[(size_t)k] = (float)(std::pow(theta, linspace01(k, steps)) * M_PI / 2.0);
+        freq[(size_t)k] = (float)(std::pow(theta, linspace01(k, steps)) * kLtxPi / 2.0);
     const int64_t xs = laststride(X);
     AVX_PARALLEL_FOR_IF(rows * nh * hd >= AVX_PAR_MIN)
     for (int64_t r = 0; r < rows; ++r) {
@@ -553,8 +554,8 @@ AVX_KERNEL(bwe_up) {
     for (int64_t n = 0; n < K; ++n) {
         const float u = keep(keep((float)n / (float)r - (float)w) * 0.99f);
         const float uc = std::min(std::max(u, -6.0f), 6.0f);
-        const float cw = std::cos(keep(keep(uc * (float)M_PI) / 6.0f) / 2.0f);
-        const float pu = keep((float)M_PI * u);
+        const float cw = std::cos(keep(keep(uc * (float)kLtxPi) / 6.0f) / 2.0f);
+        const float pu = keep((float)kLtxPi * u);
         const float sinc = u == 0.0f ? 1.0f : std::sin(pu) / pu;
         f[(size_t)n] = narrow1(dt, keep(keep(sinc * keep(cw * cw)) * 0.99f) / (float)r);
     }

@@ -8,13 +8,13 @@
 #include <climits>
 
 namespace {
-__global__ void dsa_query_kernel(const uint16_t* x, uint8_t* q, float* scale, long xp, long qp,
-                                 long sp, int rows) {
+__global__ void dsa_query_kernel(const uint16_t* x, uint8_t* q, float* scale, int64_t xp, int64_t qp,
+                                 int64_t sp, int rows) {
     const int lane = threadIdx.x & 31, r = blockIdx.x * 4 + (threadIdx.x >> 5);
     if (r >= rows) return;
     float v[4];
 #pragma unroll
-    for (int d = 0; d < 4; ++d) v[d] = bf16_to_f32(x[(long)r * xp + lane * 4 + d]);
+    for (int d = 0; d < 4; ++d) v[d] = bf16_to_f32(x[(int64_t)r * xp + lane * 4 + d]);
     r4d_fwht_wave<128>(v, lane);
     float am = 1e-4f;
 #pragma unroll
@@ -26,9 +26,9 @@ __global__ void dsa_query_kernel(const uint16_t* x, uint8_t* q, float* scale, lo
     for (int mask = 16; mask; mask >>= 1) am = fmaxf(am, __shfl_xor(am, mask, 32));
     const uint32_t bits = __float_as_uint(am * (1.0f / 448.0f));
     const float sc = __uint_as_float((bits & 0x7f800000u) + ((bits & 0x7fffffu) ? 0x800000u : 0));
-    if (!lane) scale[(long)r * sp] = sc;
+    if (!lane) scale[(int64_t)r * sp] = sc;
     const uint32_t packed = q8_pack4<false>(v[0], v[1], v[2], v[3], 1.0f / sc);
-    uint8_t* dst = q + (long)r * qp + lane * 4;
+    uint8_t* dst = q + (int64_t)r * qp + lane * 4;
     if (((uintptr_t)dst & 3) == 0)
         *(uint32_t*)dst = packed;
     else {
@@ -52,7 +52,7 @@ int query_body(const RadArgs* a, RadStream stream) {
                     q.stride[0], s.stride[0], (int)x.shape[0]);
 }
 struct ScoreMeta {
-    long qr, qh, qsr, qsc, gr, gc, kr, ksr, btr, btc, cur, ncr, op;
+    int64_t qr, qh, qsr, qsc, gr, gc, kr, ksr, btr, btc, cur, ncr, op;
     int rows, blocks, seqs, pages, row0;
 };
 __device__ uint32_t bytes4(const uint8_t* p) {
@@ -76,37 +76,37 @@ __global__ void dsa_score_kernel(const uint8_t* q, const float* qs, const float*
     if (!tid) {
         seq = -1;
         for (int s = 0; s < m.seqs; ++s)
-            if (m.row0 + r >= cu[(long)s * m.cur] && m.row0 + r < cu[(long)(s + 1) * m.cur]) {
+            if (m.row0 + r >= cu[(int64_t)s * m.cur] && m.row0 + r < cu[(int64_t)(s + 1) * m.cur]) {
                 seq = s;
                 break;
             }
     }
     __syncthreads();
-    const int live = seq >= 0 ? min(nc[(long)seq * m.ncr], m.blocks) : 0;
+    const int live = seq >= 0 ? min(nc[(int64_t)seq * m.ncr], m.blocks) : 0;
     if (b0 >= live) {
         for (int i = tid; i < kScoreKeys; i += 64)
-            if (b0 + i < m.blocks) out[(long)r * m.op + b0 + i] = -INFINITY;
+            if (b0 + i < m.blocks) out[(int64_t)r * m.op + b0 + i] = -INFINITY;
         return;
     }
     for (int i = tid; i < kScoreKeys; i += 64) {
         const int b = b0 + i;
-        int p = seq >= 0 && b < m.blocks && b < nc[(long)seq * m.ncr]
-                    ? bt[(long)seq * m.btr + b * m.btc]
+        int p = seq >= 0 && b < m.blocks && b < nc[(int64_t)seq * m.ncr]
+                    ? bt[(int64_t)seq * m.btr + b * m.btc]
                     : -1;
         if (p >= m.pages) p = -1;
         pages[i] = p;
-        scales[i] = p >= 0 ? ks[(long)p * m.ksr] : 0;
+        scales[i] = p >= 0 ? ks[(int64_t)p * m.ksr] : 0;
     }
     if (tid < 32)
-        coefficients[tid] = qs[(long)r * m.qsr + tid * m.qsc] * gate[(long)r * m.gr + tid * m.gc];
+        coefficients[tid] = qs[(int64_t)r * m.qsr + tid * m.qsc] * gate[(int64_t)r * m.gr + tid * m.gc];
     for (int j = tid; j < 32 * 32; j += 64) {
         const int h = j / 32, d = (j % 32) * 4;
-        *(uint32_t*)(qa + h * 136 + d) = bytes4(q + (long)r * m.qr + (long)h * m.qh + d);
+        *(uint32_t*)(qa + h * 136 + d) = bytes4(q + (int64_t)r * m.qr + (int64_t)h * m.qh + d);
     }
     __syncthreads();
     for (int j = tid; j < kScoreKeys * 32; j += 64) {
         const int b = j / 32, d = (j % 32) * 4, p = pages[b];
-        *(uint32_t*)(kb + b * 136 + d) = p >= 0 ? bytes4(k + (long)p * m.kr + d) : 0;
+        *(uint32_t*)(kb + b * 136 + d) = p >= 0 ? bytes4(k + (int64_t)p * m.kr + d) : 0;
     }
     __syncthreads();
     r4d_fp8::f8v acc[kScoreTiles];
@@ -131,13 +131,13 @@ __global__ void dsa_score_kernel(const uint8_t* q, const float* qs, const float*
     __syncthreads();
     for (int i = tid; i < kScoreKeys; i += 64)
         if (b0 + i < m.blocks)
-            out[(long)r * m.op + b0 + i] =
+            out[(int64_t)r * m.op + b0 + i] =
                 pages[i] >= 0 ? (partial[0][i] + partial[1][i]) * scales[i] * 0.015625f : -INFINITY;
 }
 /* The step's cu rebased to a part's first row: an op that reads cu over the part's own rows
  * (qsa_select) then finds each row's sequence unchanged. */
-__global__ void dsa_rebase_kernel(const int* cu, int* out, long cs, long os, int n, int row0) {
-    for (int i = threadIdx.x; i < n; i += blockDim.x) out[(long)i * os] = cu[(long)i * cs] - row0;
+__global__ void dsa_rebase_kernel(const int* cu, int* out, int64_t cs, int64_t os, int n, int row0) {
+    for (int i = threadIdx.x; i < n; i += blockDim.x) out[(int64_t)i * os] = cu[(int64_t)i * cs] - row0;
 }
 int score_body(const RadArgs* a, RadStream stream) {
     if (!a || a->n_t < 9) return RAD_E_INVAL;
@@ -238,8 +238,8 @@ int score_body(const RadArgs* a, RadStream stream) {
 }
 /* One wave per pool: all softmax channels and the full Hadamard stay in registers. */
 __global__ void dsa_pool_kernel(const uint16_t* kg, const float* ape, uint8_t* q, float* scale,
-                                const int* page, uint8_t* cache, long kp, long ap, long qp, long sp,
-                                long pp, long cp, int rows, int pages) {
+                                const int* page, uint8_t* cache, int64_t kp, int64_t ap, int64_t qp, int64_t sp,
+                                int64_t pp, int64_t cp, int rows, int pages) {
     const int lane = threadIdx.x & 31, r = blockIdx.x * 4 + (threadIdx.x >> 5);
     if (r >= rows) return;
     float v[4];
@@ -249,14 +249,14 @@ __global__ void dsa_pool_kernel(const uint16_t* kg, const float* ape, uint8_t* q
         float g[4], mx = -INFINITY;
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
-            g[j] = bf16_to_f32(kg[((long)r * 4 + j) * kp + 128 + col]) + ape[(long)j * ap + col];
+            g[j] = bf16_to_f32(kg[((int64_t)r * 4 + j) * kp + 128 + col]) + ape[(int64_t)j * ap + col];
             mx = fmaxf(mx, g[j]);
         }
         float num = 0, den = 0;
 #pragma unroll
         for (int j = 0; j < 4; ++j) {
             const float p = expf(g[j] - mx);
-            num += p * bf16_to_f32(kg[((long)r * 4 + j) * kp + col]);
+            num += p * bf16_to_f32(kg[((int64_t)r * 4 + j) * kp + col]);
             den += p;
         }
         v[d] = bf16_to_f32(f32_to_bf16(num / den));
@@ -272,9 +272,9 @@ __global__ void dsa_pool_kernel(const uint16_t* kg, const float* ape, uint8_t* q
     for (int mask = 16; mask; mask >>= 1) am = fmaxf(am, __shfl_xor(am, mask, 32));
     const uint32_t bits = __float_as_uint(am * (1.0f / 448.0f));
     const float sc = __uint_as_float((bits & 0x7f800000u) + ((bits & 0x7fffffu) ? 0x800000u : 0));
-    if (!lane) scale[(long)r * sp] = sc;
+    if (!lane) scale[(int64_t)r * sp] = sc;
     const uint32_t packed = q8_pack4<false>(v[0], v[1], v[2], v[3], 1.0f / sc);
-    uint8_t* dst = q + (long)r * qp + lane * 4;
+    uint8_t* dst = q + (int64_t)r * qp + lane * 4;
     if (((uintptr_t)dst & 3) == 0)
         *(uint32_t*)dst = packed;
     else {
@@ -282,9 +282,9 @@ __global__ void dsa_pool_kernel(const uint16_t* kg, const float* ape, uint8_t* q
         for (int d = 0; d < 4; ++d) dst[d] = (uint8_t)(packed >> (8 * d));
     }
     if (cache) {
-        const int p = page[(long)r * pp];
+        const int p = page[(int64_t)r * pp];
         if (p >= 0 && p < pages) {
-            uint8_t* out = cache + (long)p * cp;
+            uint8_t* out = cache + (int64_t)p * cp;
             *(uint32_t*)(out + lane * 4) = packed;
             if (!lane) *(float*)(out + 128) = sc;
         }

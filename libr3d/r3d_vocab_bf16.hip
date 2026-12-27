@@ -499,8 +499,8 @@ logits_skinny_kernel(const uint16_t* __restrict__ x, const uint16_t* __restrict_
  * launch failed, -5 an address it cannot read at 16 bytes.
  */
 template <bool YF32>
-int gemm_launch(long xv, long wv, long yv, int M, int N, int K, int x_ld, int y_ld, int sk, int kb,
-                int nt, long stream, const HeadQ* hq = nullptr, int alu = 1)
+int gemm_launch(int64_t xv, int64_t wv, int64_t yv, int M, int N, int K, int x_ld, int y_ld, int sk, int kb,
+                int nt, int64_t stream, const HeadQ* hq = nullptr, int alu = 1)
 {
     if (!xv || !wv || !yv) return -1;
     if (M < 1 || N < 1 || K < 1) return -2;
@@ -604,7 +604,10 @@ int rad_gemm_run(const RadArgs* a, RadStream s, int y_is_f32, const char* nkey, 
      * reference's `scaled_rows` in order: roles, then dtypes and blocks, then coverage (below,
      * once N and K are known).
      */
-    const RadPlanesHeader* ph = rad_planes_header(r3d_p(w));
+    // Plain BF16 weights may be device-only allocations. Their descriptor is
+    // sufficient; probing the payload on the CPU faults on Windows HIP.
+    // The admitted joined forms carry I8/E4M3 codes, never a BF16 first plane.
+    const RadPlanesHeader* ph = w->dtype == RAD_BF16 ? nullptr : rad_planes_header(r3d_p(w));
     if (ph) {
         if (!y_is_f32) return R3D_NO(RAD_E_DTYPE);   /* the bf16-y row takes a bf16 head only */
         if (rad_planes_find(r3d_p(w), "zero", nullptr))
@@ -672,9 +675,9 @@ int rad_gemm_run(const RadArgs* a, RadStream s, int y_is_f32, const char* nkey, 
     const HeadQ* hp = joined ? &h : nullptr;
     const int e = y_is_f32
         ? gemm_launch<true>(r3d_addr(x), r3d_addr(w), r3d_addr(y), (int)M, (int)N, (int)K,
-                            (int)x_pitch, (int)y_pitch, sk, kb, nt, (long)(uintptr_t)s, hp, alu)
+                            (int)x_pitch, (int)y_pitch, sk, kb, nt, (int64_t)(uintptr_t)s, hp, alu)
         : gemm_launch<false>(r3d_addr(x), r3d_addr(w), r3d_addr(y), (int)M, (int)N, (int)K,
-                             (int)x_pitch, (int)y_pitch, sk, kb, nt, (long)(uintptr_t)s, hp, alu);
+                             (int)x_pitch, (int)y_pitch, sk, kb, nt, (int64_t)(uintptr_t)s, hp, alu);
     if (e == 0) return RAD_OK;
     return R3D_NO(e == -1 ? RAD_E_INVAL : e == -2 ? RAD_E_SHAPE
                         : e == -3 ? RAD_E_STRIDE : e == -5 ? RAD_E_ALIGN : RAD_E_DEVICE);
@@ -708,16 +711,16 @@ bool enc_scaled_rows(const RadEncoding* enc, const int* sel, int n)
 
 /* logits[M, n_vocab] = x[M, n_embd] @ lm_head[n_vocab, n_embd]^T, the declared entry (r3d.h's
  * r3d_vocab_bf16.hip section). M <= 16 takes the decode arm, above it the prefill tile. */
-extern "C" int r3d_logits_gemm_bf16(long x, long lm, long y, int M, int n_vocab, int n_embd,
-                                    int x_ld, int y_ld, int sk, int nt, long scratch, long stream)
+extern "C" int r3d_logits_gemm_bf16(int64_t x, int64_t lm, int64_t y, int M, int n_vocab, int n_embd,
+                                    int x_ld, int y_ld, int sk, int nt, int64_t scratch, int64_t stream)
 {
     (void)scratch;                       /* no split, so no partials: see the header */
     return gemm_launch<true>(x, lm, y, M, n_vocab, n_embd, x_ld, y_ld, sk, kKC, nt, stream);
 }
 
 /* The same tiling with a bf16 y, for gemm_nt at prefill sizes (M >= 17; M <= 16 is the m16 row). */
-extern "C" int r3d_gemm_nt_bf16_tiled(long a, long b, long y, int M, int N, int K, int a_ld,
-                                      int y_ld, int sk, int kb, int nt, long scratch, long stream)
+extern "C" int r3d_gemm_nt_bf16_tiled(int64_t a, int64_t b, int64_t y, int M, int N, int K, int a_ld,
+                                      int y_ld, int sk, int kb, int nt, int64_t scratch, int64_t stream)
 {
     (void)scratch;
     return gemm_launch<false>(a, b, y, M, N, K, a_ld, y_ld, sk, kb, nt, stream);

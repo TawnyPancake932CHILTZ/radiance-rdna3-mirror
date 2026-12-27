@@ -517,16 +517,16 @@ __global__ __launch_bounds__(THR) void ar_rmsnorm_quant_fp8_kernel(
     const void* __restrict__ wp,
     uint16_t* __restrict__ y, uint8_t* __restrict__ q, float* __restrict__ s,
     int4* peer_base, const int4* my_base, unsigned int* peer_flags, unsigned int* my_flags,
-    unsigned int* seq_ctrs, char* loc_pack, long loc_scale_off, int M, uint32_t n, uint32_t nkb,
+    unsigned int* seq_ctrs, char* loc_pack, int64_t loc_scale_off, int M, uint32_t n, uint32_t nkb,
     float eps, float wadd, uint32_t r_ld, uint32_t y_ld, uint32_t q_ld, uint32_t s_ld,
-    int slot_stride16, int drain, int acq, unsigned int nbw, long stage) {
+    int slot_stride16, int drain, int acq, unsigned int nbw, int64_t stage) {
     if (CH::on) r4d_chain_wait();
     __shared__ float lds[THR / kWave];
     __shared__ unsigned int s_seq, s_slot;
     const int b = (int)blockIdx.x, nb = (int)gridDim.x;
     const uint32_t tid = threadIdx.x;
     /* Integer arithmetic only, so both ranks land on the same split. */
-    const int r0 = (int)(((long)b * M) / nb), r1 = (int)(((long)(b + 1) * M) / nb);
+    const int r0 = (int)(((int64_t)b * M) / nb), r1 = (int)(((int64_t)(b + 1) * M) / nb);
     /* Chunks per row and this block's window into the global chunk numbering, derived identically
      * on both ranks from (M, nb, n). */
     const int cpr = WIRE ? (int)(PAD ? (n + ARQ_CE - 1) / ARQ_CE : n / ARQ_CE) : 0;
@@ -540,7 +540,7 @@ __global__ __launch_bounds__(THR) void ar_rmsnorm_quant_fp8_kernel(
     const unsigned int sq = s_seq;
     int4* const ps = peer_base + (size_t)s_slot * slot_stride16;
     const int4* ms = my_base + (size_t)s_slot * slot_stride16;
-    const long md = r4d_archk_md(stage, my_base);   // the host mailbox's VRAM mirror (r4d_ar_seq.h)
+    const int64_t md = r4d_archk_md(stage, my_base);   // the host mailbox's VRAM mirror (r4d_ar_seq.h)
     /* The slot is split as in the standalone compressed all-reduce: packed symbols from the base,
      * bf16 group scales from half way up. Group indices are global over the [M][n] message. */
     char* const p_pay = (char*)ps;
@@ -583,11 +583,11 @@ __global__ __launch_bounds__(THR) void ar_rmsnorm_quant_fp8_kernel(
                 if constexpr (PAD) {
                     const int cr = c / cpr, gr = (c - cr * cpr) * ARQ_CG + t * ARQ_GPW + gw;
                     const bool live = gr < gpr;
-                    const long off = (long)cr * n + (long)gr * ARQ_GROUP + (long)lig * ARQ_EPL;
+                    const int64_t off = (int64_t)cr * n + (int64_t)gr * ARQ_GROUP + (int64_t)lig * ARQ_EPL;
 #pragma unroll
                     for (int i = 0; i < ARQ_EPL; ++i) v[i] = live ? bf2f(x[off + i]) : 0.0f;
                 } else {
-                    const long off = (long)g * ARQ_GROUP + (long)lig * ARQ_EPL;
+                    const int64_t off = (int64_t)g * ARQ_GROUP + (int64_t)lig * ARQ_EPL;
 #pragma unroll
                     for (int i = 0; i < ARQ_EPL; ++i) v[i] = bf2f(x[off + i]);
                 }
@@ -749,12 +749,12 @@ __global__ __launch_bounds__(THR) void ar_rmsnorm_quant_fp8_kernel(
                 if constexpr (PAD) {
                     const int cr = c / cpr, gr = (c - cr * cpr) * ARQ_CG + gl;
                     if (gr < gpr) {
-                        const long off = (long)cr * n + (long)gr * ARQ_GROUP + (long)lig * ARQ_EPL;
+                        const int64_t off = (int64_t)cr * n + (int64_t)gr * ARQ_GROUP + (int64_t)lig * ARQ_EPL;
 #pragma unroll
                         for (int i = 0; i < ARQ_EPL; ++i) x[off + i] = f2bf(v[i]);
                     }
                 } else {
-                    const long off = (long)g * ARQ_GROUP + (long)lig * ARQ_EPL;
+                    const int64_t off = (int64_t)g * ARQ_GROUP + (int64_t)lig * ARQ_EPL;
 #pragma unroll
                     for (int i = 0; i < ARQ_EPL; ++i) x[off + i] = f2bf(v[i]);
                 }
@@ -842,9 +842,9 @@ __global__ __launch_bounds__(THR) void ar_rmsnorm_quant_fp8_kernel(
 // `hi8` additionally requires n % 128 == 0, as gated_quant_fp8_launch's `rot`. `wide` (with
 // `hi8`) is IQ8R's group: one scale per 256 columns, n % 256 == 0, `s` [M][n/256]. `chain` (with
 // `hi8`) takes the chained form at decode heights, where the row resolved with it.
-static int rmsnorm_quant_launch(long x, long res, long w, long y, long q, long s, int M, int n,
+static int rmsnorm_quant_launch(int64_t x, int64_t res, int64_t w, int64_t y, int64_t q, int64_t s, int M, int n,
                                 float eps, float wadd, int w_f32, int x_ld, int r_ld, int y_ld,
-                                int q_ld, int s_ld, long stream, bool hi8, bool wide = false,
+                                int q_ld, int s_ld, int64_t stream, bool hi8, bool wide = false,
                                 bool chain = false) {
     if (!x || !w || !q || !s) return -1;
     if (M <= 0 || n <= 0) return -2;
@@ -892,18 +892,18 @@ static int rmsnorm_quant_launch(long x, long res, long w, long y, long q, long s
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r4d_rmsnorm_quant_fp8(long x, long res, long w, long y, long q, long s, int M, int n,
+extern "C" int r4d_rmsnorm_quant_fp8(int64_t x, int64_t res, int64_t w, int64_t y, int64_t q, int64_t s, int M, int n,
                                      float eps, float wadd, int w_f32, int x_ld, int r_ld,
-                                     int y_ld, int q_ld, int s_ld, long stream) {
+                                     int y_ld, int q_ld, int s_ld, int64_t stream) {
     return rmsnorm_quant_launch(x, res, w, y, q, s, M, n, eps, wadd, w_f32, x_ld, r_ld, y_ld,
                                 q_ld, s_ld, stream, false);
 }
 
 // The same norm with had_quant_act_i8g's quantiser on its pass: the width-128 Hadamard, then int8
 // codes at amax / 127 per (row, 128). For a rotated int8 linear (dtype i8a8h); `q` is int8.
-extern "C" int r4d_rmsnorm_had_quant_i8g(long x, long res, long w, long y, long q, long s, int M,
+extern "C" int r4d_rmsnorm_had_quant_i8g(int64_t x, int64_t res, int64_t w, int64_t y, int64_t q, int64_t s, int M,
                                          int n, float eps, float wadd, int w_f32, int x_ld,
-                                         int r_ld, int y_ld, int q_ld, int s_ld, long stream) {
+                                         int r_ld, int y_ld, int q_ld, int s_ld, int64_t stream) {
     return rmsnorm_quant_launch(x, res, w, y, q, s, M, n, eps, wadd, w_f32, x_ld, r_ld, y_ld,
                                 q_ld, s_ld, stream, true);
 }
@@ -923,7 +923,7 @@ extern "C" int r4d_rmsnorm_had_quant_i8g(long x, long res, long w, long y, long 
 // `wide` (with `rot` and `i8`): IQ8R's group, one scale per 256 columns, n % 256 == 0. `chain`
 // (with `rot`) takes the chained form at decode heights: to 64 rows at IQ8R's group, to 1024 at
 // the 128 group, whose rows are a routed layer's (token, expert) slots.
-static int gated_quant_fp8_launch(long gu, long y, long q, long s, int M, int n, int mode,
+static int gated_quant_fp8_launch(int64_t gu, int64_t y, int64_t q, int64_t s, int M, int n, int mode,
                                   int gu_ld, int y_ld, int q_ld, int s_ld, RadStream stream,
                                   bool rot, bool i8 = false, bool wide = false,
                                   bool chain = false) {
@@ -970,15 +970,15 @@ static int gated_quant_fp8_launch(long gu, long y, long q, long s, int M, int n,
     return (hipGetLastError() != hipSuccess) ? -4 : 0;
 }
 
-extern "C" int r4d_gated_quant_fp8(long gu, long y, long q, long s, int M, int n, int mode,
-                                   int gu_ld, int y_ld, int q_ld, int s_ld, long stream) {
+extern "C" int r4d_gated_quant_fp8(int64_t gu, int64_t y, int64_t q, int64_t s, int M, int n, int mode,
+                                   int gu_ld, int y_ld, int q_ld, int s_ld, int64_t stream) {
     return gated_quant_fp8_launch(gu, y, q, s, M, n, mode, gu_ld, y_ld, q_ld, s_ld,
                                   (RadStream)(uintptr_t)stream, false);
 }
 
 // The same product with had_quant_act_i8g's quantiser: `q` is int8.
-extern "C" int r4d_gated_had_quant_i8g(long gu, long y, long q, long s, int M, int n, int mode,
-                                       int gu_ld, int y_ld, int q_ld, int s_ld, long stream) {
+extern "C" int r4d_gated_had_quant_i8g(int64_t gu, int64_t y, int64_t q, int64_t s, int M, int n, int mode,
+                                       int gu_ld, int y_ld, int q_ld, int s_ld, int64_t stream) {
     return gated_quant_fp8_launch(gu, y, q, s, M, n, mode, gu_ld, y_ld, q_ld, s_ld,
                                   (RadStream)(uintptr_t)stream, true, true);
 }
@@ -995,7 +995,7 @@ extern "C" int r4d_gated_had_quant_i8g(long gu, long y, long q, long s, int M, i
 //   s  [M][ceil(n/128)]    f32,  `s_ld` elements a row (0 = ceil(n/128))
 // `wide` (with `rot`): IQ8R's group, one scale per 256 columns of a row, n % 256 == 0. `chain`
 // (with `rot`) takes the chained form at decode heights.
-static int gate_quant_fp8_emit(long g, long x, long y, long q, long s, int M, int n, int mode,
+static int gate_quant_fp8_emit(int64_t g, int64_t x, int64_t y, int64_t q, int64_t s, int M, int n, int mode,
                                int g_ld, int x_ld, int y_ld, int q_ld, int s_ld,
                                RadStream stream, bool i8 = false, bool rot = false,
                                bool wide = false, bool chain = false) {
@@ -1040,8 +1040,8 @@ static int gate_quant_fp8_emit(long g, long x, long y, long q, long s, int M, in
     return (hipGetLastError() != hipSuccess) ? -4 : 0;
 }
 
-extern "C" int r4d_gate_quant_fp8(long g, long x, long y, long q, long s, int M, int n, int mode,
-                                  int g_ld, int x_ld, int y_ld, int q_ld, int s_ld, long stream) {
+extern "C" int r4d_gate_quant_fp8(int64_t g, int64_t x, int64_t y, int64_t q, int64_t s, int M, int n, int mode,
+                                  int g_ld, int x_ld, int y_ld, int q_ld, int s_ld, int64_t stream) {
     return gate_quant_fp8_emit(g, x, y, q, s, M, n, mode, g_ld, x_ld, y_ld, q_ld, s_ld,
                                (RadStream)(uintptr_t)stream);
 }
@@ -1061,14 +1061,17 @@ extern "C" int r4d_ar_rmsnorm_quant_fp8_chunk_elems(void) { return ARQ_CE; }
 // is no post-norm. `wide` (with `hi8`) is IQ8R's group: one scale per 256 columns, n % 256 == 0,
 // `s` [M][n/256]. `chain` takes the chained form (r4d_chain.h), which the rotated int8 form has at
 // the decode width of 1024 threads; any other launch stays plain.
-static int ar_rmsnorm_quant_launch(long peer_scratch, long my_scratch, long peer_flags,
-                                   long my_flags, long seq_ctrs, long slot_stride16,
-                                   long x, long res, long w, long y, long q, long s,
+static int ar_rmsnorm_quant_launch(int64_t peer_scratch, int64_t my_scratch, int64_t peer_flags,
+                                   int64_t my_flags, int64_t seq_ctrs, int64_t slot_stride16,
+                                   int64_t x, int64_t res, int64_t w, int64_t y, int64_t q, int64_t s,
                                    int M, int n, float eps, float wadd, int w_f32,
-                                   int r_ld, int y_ld, int q_ld, int s_ld, long stream,
+                                   int r_ld, int y_ld, int q_ld, int s_ld, int64_t stream,
                                    int nblocks, int nthreads, int drain, int acq, int wire,
-                                   long loc_pack, long loc_scale_off, long wp, bool hi8,
-                                   long stage, bool wide = false, bool chain = false) {
+                                   int64_t loc_pack, int64_t loc_scale_off, int64_t wp, bool hi8,
+                                   int64_t stage, bool wide = false, bool chain = false) {
+#if defined(R4D_PROFILE_QWEN35_DENSE_TP1)
+    return RAD_E_UNSUPPORTED;
+#else
     if (!x || !w || !q || !s) return -1;
     if (wp && !res) return -10;                  // a post-norm needs the stream
     if (hi8 && wp) return -11;
@@ -1109,7 +1112,7 @@ static int ar_rmsnorm_quant_launch(long peer_scratch, long my_scratch, long peer
                        (uint16_t*)y, (uint8_t*)q, (float*)s, (int4*)peer_scratch,                \
                        (const int4*)my_scratch, (unsigned int*)peer_flags,                       \
                        (unsigned int*)my_flags, (unsigned int*)seq_ctrs, (char*)loc_pack,        \
-                       (long)loc_scale_off, M, (uint32_t)n,                                      \
+                       (int64_t)loc_scale_off, M, (uint32_t)n,                                      \
                        (uint32_t)nkb, eps, wadd, (uint32_t)r_ld, (uint32_t)y_ld, (uint32_t)q_ld, \
                        (uint32_t)s_ld, (int)slot_stride16, drain, acq, (unsigned)nbw, stage)
 #define R4D_ARQ_H(wf, rs, T, W, PO, H, SUB, CH)                                                  \
@@ -1139,15 +1142,16 @@ static int ar_rmsnorm_quant_launch(long peer_scratch, long my_scratch, long peer
 #undef R4D_ARQ_H
 #undef R4D_ARQ_HP
     return hipGetLastError() == hipSuccess ? 0 : -4;
+#endif
 }
 
-extern "C" int r4d_ar_rmsnorm_quant_fp8(long peer_scratch, long my_scratch, long peer_flags,
-                                        long my_flags, long seq_ctrs, long slot_stride16,
-                                        long x, long res, long w, long y, long q, long s,
+extern "C" int r4d_ar_rmsnorm_quant_fp8(int64_t peer_scratch, int64_t my_scratch, int64_t peer_flags,
+                                        int64_t my_flags, int64_t seq_ctrs, int64_t slot_stride16,
+                                        int64_t x, int64_t res, int64_t w, int64_t y, int64_t q, int64_t s,
                                         int M, int n, float eps, float wadd, int w_f32,
-                                        int r_ld, int y_ld, int q_ld, int s_ld, long stream,
+                                        int r_ld, int y_ld, int q_ld, int s_ld, int64_t stream,
                                         int nblocks, int nthreads, int drain, int acq, int wire,
-                                        long loc_pack, long loc_scale_off, long wp, long stage) {
+                                        int64_t loc_pack, int64_t loc_scale_off, int64_t wp, int64_t stage) {
     return ar_rmsnorm_quant_launch(peer_scratch, my_scratch, peer_flags, my_flags, seq_ctrs,
                                    slot_stride16, x, res, w, y, q, s, M, n, eps, wadd, w_f32,
                                    r_ld, y_ld, q_ld, s_ld, stream, nblocks, nthreads, drain, acq,
@@ -1156,14 +1160,14 @@ extern "C" int r4d_ar_rmsnorm_quant_fp8(long peer_scratch, long my_scratch, long
 
 // The same with had_quant_act_i8g's quantiser on the norm's pass (no post-norm). `group` is the
 // scale group: 128, or IQ8R's 256. `chain`: the chained form at the decode width.
-extern "C" int r4d_ar_rmsnorm_had_quant_i8g(long peer_scratch, long my_scratch, long peer_flags,
-                                            long my_flags, long seq_ctrs, long slot_stride16,
-                                            long x, long res, long w, long y, long q, long s,
+extern "C" int r4d_ar_rmsnorm_had_quant_i8g(int64_t peer_scratch, int64_t my_scratch, int64_t peer_flags,
+                                            int64_t my_flags, int64_t seq_ctrs, int64_t slot_stride16,
+                                            int64_t x, int64_t res, int64_t w, int64_t y, int64_t q, int64_t s,
                                             int M, int n, float eps, float wadd, int w_f32,
-                                            int r_ld, int y_ld, int q_ld, int s_ld, long stream,
+                                            int r_ld, int y_ld, int q_ld, int s_ld, int64_t stream,
                                             int nblocks, int nthreads, int drain, int acq,
-                                            int wire, long loc_pack, long loc_scale_off,
-                                            long stage, int group, int chain) {
+                                            int wire, int64_t loc_pack, int64_t loc_scale_off,
+                                            int64_t stage, int group, int chain) {
     if (group != (int)kGroup && group != 2 * (int)kGroup) return -12;
     return ar_rmsnorm_quant_launch(peer_scratch, my_scratch, peer_flags, my_flags, seq_ctrs,
                                    slot_stride16, x, res, w, y, q, s, M, n, eps, wadd, w_f32,
@@ -1219,7 +1223,7 @@ static int rad_rmsnorm_quant(const RadArgs* a, RadStream s, bool hi8) {
                                        (int)M, (int)K,
                                        (float)r4d_getf(a, "eps", 1e-6), (float)r4d_getf(a, "wadd", 0.0),
                                        w->dtype == RAD_F32, (int)xp, (int)rp, (int)yp, (int)qp,
-                                       (int)sp, (long)(uintptr_t)s, hi8, wide,
+                                       (int)sp, (int64_t)(uintptr_t)s, hi8, wide,
                                        r4d_geti_or(a, "chain", 0) != 0);
     return e == 0 ? RAD_OK : RAD_E_SHAPE;
 }

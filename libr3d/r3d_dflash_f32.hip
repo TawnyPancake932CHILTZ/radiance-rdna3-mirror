@@ -187,11 +187,11 @@ static inline int r3d_launch_status(int rc) {
  *
  * 0, -1 null, -2 bad extent, -3 pitch, -4 the HIP launch failed. No allocation, no synchronisation.
  */
-extern "C" int r3d_dflash_select(long cand, long unary, long hp, long anchor, long pred, long succ,
-                                long tokens, int M, int steps, int top_k, int rank, int n_vocab,
+extern "C" int r3d_dflash_select(int64_t cand, int64_t unary, int64_t hp, int64_t anchor, int64_t pred, int64_t succ,
+                                int64_t tokens, int M, int steps, int top_k, int rank, int n_vocab,
                                 int anchor_stride, long long cand_ld, long long un_ld,
                                 long long hp_ld, long long pred_ld, long long succ_ld,
-                                long long tok_ld, long stream) {
+                                long long tok_ld, int64_t stream) {
     if (!cand || !unary || !anchor || !pred || !succ || !tokens) return -1;
     if (M <= 0 || steps <= 0 || top_k <= 0 || rank <= 0 || n_vocab <= 0 || anchor_stride <= 0)
         return -2;
@@ -287,5 +287,5 @@ extern "C" int r3d_rad_dflash_select(const RadArgs* a, RadStream stream) {
     return r3d_launch_status(r3d_dflash_select(
         r3d_addr(cand), r3d_addr(un), (hp && hp->data) ? r3d_addr(hp) : 0L, r3d_addr(anc),
         r3d_addr(pred), r3d_addr(succ), r3d_addr(tok), (int)M, (int)steps, (int)K, (int)R, (int)nv,
-        (int)astr, cand_ld, un_ld, hp_ld, pred_ld, succ_ld, tok_ld, (long)(uintptr_t)stream));
+        (int)astr, cand_ld, un_ld, hp_ld, pred_ld, succ_ld, tok_ld, (int64_t)(uintptr_t)stream));
 }

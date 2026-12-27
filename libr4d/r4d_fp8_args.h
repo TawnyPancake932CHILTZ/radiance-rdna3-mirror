@@ -26,7 +26,7 @@ struct Fp8Ops {
     /* The scale group along K: R4D_FP8_BLOCK, or R4D_I8_GROUP_WIDE for an int8 row-scale weight
      * whose op says `group` 256 (IQ8R). Both scale planes have K / group columns. */
     long long group;
-    long a_ld, sa_ld, w_ld, sw_ld;    /* a_ld / w_ld in elements here; see the note at each use */
+    int64_t a_ld, sa_ld, w_ld, sw_ld;    /* a_ld / w_ld in elements here; see the note at each use */
 };
 
 /* Reads this family's operands and pitches. libr4d takes the weight pitch in bytes and the scale

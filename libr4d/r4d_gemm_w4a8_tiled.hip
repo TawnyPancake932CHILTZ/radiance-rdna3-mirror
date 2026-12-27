@@ -290,8 +290,8 @@ __global__ __launch_bounds__(WM * WN * 32, 8) void r4d_gemm_w4a8_tiled_kernel(
 }
 
 template <int WM, int WN, int TM, int TN, int ASYM, int UNR>
-static void r4d_tiled_launch(long a, long ascale, long wq, long ws, long asum, long c, int M, int K,
-                             int N, long stream) {
+static void r4d_tiled_launch(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t asum, int64_t c, int M, int K,
+                             int N, int64_t stream) {
   constexpr int BM = WM * TM * 16, BN = WN * TN * 16;
   if (N % BN)
     throw std::runtime_error("r4d gemm_w4a8_tiled: N is not a multiple of this variant's block");
@@ -302,8 +302,8 @@ static void r4d_tiled_launch(long a, long ascale, long wq, long ws, long asum, l
                      (__hip_bfloat16*)c, M, K, N);
 }
 
-static void r4d_gemm_w4a8_tiled_impl(long a, long ascale, long wq, long ws, long asum, long c,
-                                     int M, int K, int N, long stream, int variant, bool asym) {
+static void r4d_gemm_w4a8_tiled_impl(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t asum, int64_t c,
+                                     int M, int K, int N, int64_t stream, int variant, bool asym) {
   if (N % 256) throw std::runtime_error("r4d gemm_w4a8_tiled: N must be a multiple of 256");
   if (K % R4D_GEMM_W4A8_GROUP)
     throw std::runtime_error("r4d gemm_w4a8_tiled: K must be a multiple of the scale group");
@@ -345,15 +345,15 @@ static void r4d_gemm_w4a8_tiled_impl(long a, long ascale, long wq, long ws, long
 #undef R4D_TILED_LAUNCH
 }
 
-void r4d_gemm_w4a8_tiled(long a, long ascale, long wq, long ws, long c, int M, int K, int N,
-                         long stream, int variant) {
+void r4d_gemm_w4a8_tiled(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c, int M, int K, int N,
+                         int64_t stream, int variant) {
   r4d_gemm_w4a8_tiled_impl(a, ascale, wq, ws, 0, c, M, K, N, stream, variant, false);
 }
 
 // Asymmetric grid: the nibble is read unsigned and the per-group zero is corrected with the per-row
 // per-group activation sums from r4d_quant_act_i8_asum ([K/group][Mpad], Mpad = ceil(M/16)*16).
-void r4d_gemm_w4a8_asym_tiled(long a, long ascale, long wq, long ws, long asum, long c, int M,
-                              int K, int N, long stream, int variant) {
+void r4d_gemm_w4a8_asym_tiled(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t asum, int64_t c, int M,
+                              int K, int N, int64_t stream, int variant) {
   if (!asum) throw std::runtime_error("r4d gemm_w4a8_asym_tiled: asum is required");
   r4d_gemm_w4a8_tiled_impl(a, ascale, wq, ws, asum, c, M, K, N, stream, variant, true);
 }
@@ -383,13 +383,13 @@ extern "C" int r4d_rad_gemm_w4a8_tiled(const RadArgs* a, RadStream s) {
         R4D_TRY("gemm_w4a8_asym_tiled",
             r4d_gemm_w4a8_asym_tiled(r4d_addr(g.a), r4d_addr(g.ascale), r4d_addr(g.b),
                                      r4d_addr(g.bscale), r4d_addr(g.asum), r4d_addr(g.y),
-                                     (int)g.M, (int)g.K, (int)g.N, (long)(uintptr_t)s,
+                                     (int)g.M, (int)g.K, (int)g.N, (int64_t)(uintptr_t)s,
                                      t->variant));
         return RAD_OK;
     }
     R4D_TRY("gemm_w4a8_tiled",
         r4d_gemm_w4a8_tiled(r4d_addr(g.a), r4d_addr(g.ascale), r4d_addr(g.b), r4d_addr(g.bscale),
-                            r4d_addr(g.y), (int)g.M, (int)g.K, (int)g.N, (long)(uintptr_t)s,
+                            r4d_addr(g.y), (int)g.M, (int)g.K, (int)g.N, (int64_t)(uintptr_t)s,
                             t->variant));
     return RAD_OK;
 }

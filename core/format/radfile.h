@@ -15,6 +15,7 @@
  */
 #pragma once
 #include "../rad_internal.h"
+#include "../platform/file.h"
 
 #include <functional>
 #include <string>
@@ -153,7 +154,8 @@ private:
     std::string path_;
     uint8_t*    base_ = nullptr;
     int64_t     size_ = 0;
-    int         fd_   = -1;
+    platform::File file_;
+    platform::FileView view_;
 
     const RadFileHeader*  hdr_  = nullptr;
     const RadFileKV*      meta_ = nullptr;

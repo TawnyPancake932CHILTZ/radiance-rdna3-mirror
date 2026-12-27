@@ -37,55 +37,55 @@ extern "C" {
 
 /* y = x * rsqrt(mean(x^2) + eps) * (w + wadd) * mult. `wdt` is R3D_DT_BF16 or R3D_DT_F32 for a
  * gain, R3D_DT_N for none (gain 1; the shim then refuses wadd, as libref does). */
-int r3d_rmsnorm_bf16(long x, long w, long y, int M, int n, float eps, float wadd, float mult,
-                     int x_ld, int y_ld, int wdt, long stream);
+int r3d_rmsnorm_bf16(int64_t x, int64_t w, int64_t y, int M, int n, float eps, float wadd, float mult,
+                     int x_ld, int y_ld, int wdt, int64_t stream);
 
 /* The same at f32 activations, for an f32 checkpoint's residual stream; the store narrows
  * nothing. `wdt` is the gain's dtype code, R3D_DT_N for none. */
-int r3d_rmsnorm_f32(long x, long w, long y, int M, int n, float eps, float wadd, float mult,
-                    int x_ld, int y_ld, int wdt, long stream);
+int r3d_rmsnorm_f32(int64_t x, int64_t w, int64_t y, int M, int n, float eps, float wadd, float mult,
+                    int x_ld, int y_ld, int wdt, int64_t stream);
 
 /* y = (x - mean) / sqrt(var + eps) * w + b, mean and variance in the reference's two passes.
  * `b` may be 0 (no bias). */
-int r3d_layernorm_bf16(long x, long w, long b, long y, int M, int n, float eps,
-                       int x_ld, int y_ld, long stream);
+int r3d_layernorm_bf16(int64_t x, int64_t w, int64_t b, int64_t y, int M, int n, float eps,
+                       int x_ld, int y_ld, int64_t stream);
 
 /* y = a + b and y = a * b. `bcast`: b holds n elements, applied to every row. `div` is the `add`
  * op's optional divisor, 0 for none; with it, y = rd(rd(a + b) / div). */
-int r3d_add_bf16(long a, long b, long y, int M, int n, int a_ld, int b_ld, int y_ld, float div,
-                 int bcast, long stream);
-int r3d_add_f32(long a, long b, long y, int M, int n, int a_ld, int b_ld, int y_ld, float div,
-                int bcast, long stream);
-int r3d_mul_bf16(long a, long b, long y, int M, int n, int a_ld, int b_ld, int y_ld, int bcast,
-                 long stream);
-int r3d_mul_f32(long a, long b, long y, int M, int n, int a_ld, int b_ld, int y_ld, int bcast,
-                long stream);
+int r3d_add_bf16(int64_t a, int64_t b, int64_t y, int M, int n, int a_ld, int b_ld, int y_ld, float div,
+                 int bcast, int64_t stream);
+int r3d_add_f32(int64_t a, int64_t b, int64_t y, int M, int n, int a_ld, int b_ld, int y_ld, float div,
+                int bcast, int64_t stream);
+int r3d_mul_bf16(int64_t a, int64_t b, int64_t y, int M, int n, int a_ld, int b_ld, int y_ld, int bcast,
+                 int64_t stream);
+int r3d_mul_f32(int64_t a, int64_t b, int64_t y, int M, int n, int a_ld, int b_ld, int y_ld, int bcast,
+                int64_t stream);
 
 /* y = x, one dtype to another, over M rows of n at the given pitches. The dtypes are R3D_DT_*.
  * An integer pair is copied directly (ids above 2^24 survive an i64 -> i32 copy); everything else
  * widens to f32 and narrows once on the store. */
-int r3d_cast(long x, long y, int M, int n, int x_ld, int y_ld, int from_dt, int to_dt, long stream);
+int r3d_cast(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int from_dt, int to_dt, int64_t stream);
 
 /* Unary activations computed in f32 and narrowed once by the store: silu x*sigmoid(x), gelu
  * 0.5x(1+erf(x/sqrt2)), sigmoid 1/(1+exp(-x)). */
-int r3d_silu_bf16(long x, long y, int M, int n, int x_ld, int y_ld, long stream);
-int r3d_gelu_bf16(long x, long y, int M, int n, int x_ld, int y_ld, long stream);
-int r3d_sigmoid_bf16(long x, long y, int M, int n, int x_ld, int y_ld, long stream);
-int r3d_silu_f32(long x, long y, int M, int n, int x_ld, int y_ld, long stream);
+int r3d_silu_bf16(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream);
+int r3d_gelu_bf16(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream);
+int r3d_sigmoid_bf16(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream);
+int r3d_silu_f32(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream);
 
 /* y = act(gate) * up, `act` R3D_ACT_SILU, R3D_ACT_GELU (the exact erf form) or R3D_ACT_SIGMOID.
  * The two inputs are the halves of a fused [M, 2n] projection, so their pitches are separate. */
-int r3d_act_mul_bf16(long gate, long up, long y, int M, int n, int g_ld, int u_ld, int y_ld,
-                     int act, long stream);
+int r3d_act_mul_bf16(int64_t gate, int64_t up, int64_t y, int M, int n, int g_ld, int u_ld, int y_ld,
+                     int act, int64_t stream);
 
 /* y[i] = silu(gate_up[i]) * gate_up[n + i]: the llama MLP's gated product over one fused plane,
  * gate in the first half (rad-convert's fusion order). The activation is not narrowed before the
  * product; `act_mul`, over two operands, stands for the unfused pair that stores it. `gu_ld` is the
  * fused row's pitch (>= 2n), `y_ld` the output's; 0 takes each one's dense width. */
-int r3d_silu_mul_bf16(long gate_up, long y, int M, int n, int gu_ld, int y_ld, long stream);
+int r3d_silu_mul_bf16(int64_t gate_up, int64_t y, int M, int n, int gu_ld, int y_ld, int64_t stream);
 
 /* Row-wise softmax over f32, maximum subtracted, the denominator summed in ascending order. */
-int r3d_softmax_f32(long x, long y, int M, int n, int x_ld, int y_ld, long stream);
+int r3d_softmax_f32(int64_t x, int64_t y, int M, int n, int x_ld, int y_ld, int64_t stream);
 
 /* y = x * s, where `s` is the op's [1] weight plane in device memory, dtype `s_dt` (R3D_DT_BF16 or
  * R3D_DT_F32). The kernel reads the scalar, not the launcher, because a launch may not copy device
@@ -93,16 +93,16 @@ int r3d_softmax_f32(long x, long y, int M, int n, int x_ld, int y_ld, long strea
  * for a call the shim has already refused.
  *
  * fill (y = v) takes its value as a parameter, so it is passed by value. */
-int r3d_scale_bf16(long x, long s, long y, int M, int n, int s_dt, int x_ld, int y_ld, long stream);
-int r3d_scale_f32(long x, long s, long y, int M, int n, int s_dt, int x_ld, int y_ld, long stream);
-int r3d_fill(long y, int M, int n, int y_ld, int dt, float v, long stream);
+int r3d_scale_bf16(int64_t x, int64_t s, int64_t y, int M, int n, int s_dt, int x_ld, int y_ld, int64_t stream);
+int r3d_scale_f32(int64_t x, int64_t s, int64_t y, int M, int n, int s_dt, int x_ld, int y_ld, int64_t stream);
+int r3d_fill(int64_t y, int M, int n, int y_ld, int dt, float v, int64_t stream);
 
 /* In-place rotary on a fused qkv row: q, then k; v is untouched. `mode` is R3D_ROPE_NEOX or
  * R3D_ROPE_GPTJ; `rot` the rotary width (<= head_dim, even). `scale` divides the position: the
  * angle of pair i is (pos / scale) * theta^-i, as in ref_rope. YaRN's magnitude (`yarn_factor`) is not
  * implemented. `pos` is M i32 positions, one per row. */
-int r3d_rope_bf16(long qkv, long pos, int M, int head_dim, int n_head, int n_head_kv, float theta,
-                  float scale, int mode, int rot, int qkv_ld, long stream);
+int r3d_rope_bf16(int64_t qkv, int64_t pos, int M, int head_dim, int n_head, int n_head_kv, float theta,
+                  float scale, int mode, int rot, int qkv_ld, int64_t stream);
 
 /* K and V into a paged cache at slot_mapping's slots. The cache is [blocks, kv_heads, block_size,
  * 2*head_dim] with the strides the shim reads off the operand (sb/sh/so/sd). A negative slot is
@@ -111,14 +111,14 @@ int r3d_rope_bf16(long qkv, long pos, int M, int head_dim, int n_head, int n_hea
  * cannot refuse a slot it has not read, so the kernel drops it rather than write past the cache.
  * `kv_dt`: R3D_DT_BF16 stores the values, R3D_DT_U8 encodes E4M3 with the reciprocal of
  * k_scale / v_scale, R3D_DT_F16 stores f16. */
-int r3d_kv_store(long k, long v, long sm, long kv, int M, int head_dim, int n_head_kv,
+int r3d_kv_store(int64_t k, int64_t v, int64_t sm, int64_t kv, int M, int head_dim, int n_head_kv,
                  int block_size, int kv_dt, float k_scale, float v_scale, int k_ld, int v_ld,
-                 long long slot_max, long sb, long sh, long so, long sd, long stream);
+                 long long slot_max, int64_t sb, int64_t sh, int64_t so, int64_t sd, int64_t stream);
 
 /* x[r] = wte[ids[r] - vocab_offset] * wscale, narrowed once. A row whose id is outside the table
  * is zeroed, as in libref. */
-int r3d_embed_lookup(long ids, long wte, long x, int M, int n_embd, int n_vocab, int vocab_offset,
-                     float wscale, float mult, int x_ld, int w_ld, int dt, long stream);
+int r3d_embed_lookup(int64_t ids, int64_t wte, int64_t x, int M, int n_embd, int n_vocab, int vocab_offset,
+                     float wscale, float mult, int x_ld, int w_ld, int dt, int64_t stream);
 
 /* y[r] = x[idx[r]] and x[idx[r]] = v[r], rows of n elements.
  *
@@ -127,10 +127,10 @@ int r3d_embed_lookup(long ids, long wte, long x, int M, int n_embd, int n_vocab,
  * an index it has not read, so the kernel enforces the bound: a gather at idx >= src_rows writes
  * the zero row of libref's padding form, a scatter at idx >= dst_rows drops the row. This keeps
  * every access inside the plane. 0 means unchecked and is a shim bug, not a caller option. */
-int r3d_gather_rows(long x, long idx, long y, int M, int n, int x_ld, int y_ld, int dt,
-                    long long src_rows, long stream);
-int r3d_scatter_rows(long v, long idx, long x, int M, int n, int v_ld, int x_ld, int dt,
-                     long long dst_rows, long stream);
+int r3d_gather_rows(int64_t x, int64_t idx, int64_t y, int M, int n, int x_ld, int y_ld, int dt,
+                    long long src_rows, int64_t stream);
+int r3d_scatter_rows(int64_t v, int64_t idx, int64_t x, int M, int n, int v_ld, int x_ld, int dt,
+                     long long dst_rows, int64_t stream);
 
 /* ================================================================== r3d_quant_fp8.hip
  *
@@ -141,22 +141,22 @@ int r3d_scatter_rows(long v, long idx, long x, int M, int n, int v_ld, int x_ld,
 /* Per-(row, group) symmetric quantisation. scale = amax * (1/top) with top 448 for E4M3 and 127
  * for int8, the codes v * (1/scale) clamped to +-top and rounded by the codec. An all-zero group
  * gets scale 1. */
-int r3d_quant_act_fp8(long x, long q, long s, int M, int n, int group, int x_ld, int s_ld,
-                      long stream);
-int r3d_quant_act_i8(long x, long q, long s, long asum, int M, int n, int group, int x_ld, int s_ld,
-                     long stream);
+int r3d_quant_act_fp8(int64_t x, int64_t q, int64_t s, int M, int n, int group, int x_ld, int s_ld,
+                      int64_t stream);
+int r3d_quant_act_i8(int64_t x, int64_t q, int64_t s, int64_t asum, int M, int n, int group, int x_ld, int s_ld,
+                     int64_t stream);
 
 /* The same int8 code at `group` granularity (amax / 127 per (row, group), 1 for an all-zero
  * group), stored row-major. This is the plane libr3d's i8a8 GEMM reads; `quant_act_i8` above is the
  * per-row plane the WMMA-ordered ops read. The two are not interchangeable. */
 int r3d_quant_act_i8g(const void* x, void* q, void* s, int M, int n, int group,
-                      long long x_ld, long long s_ld, long stream);
+                      long long x_ld, long long s_ld, int64_t stream);
 
 /* The gated form: gate_up is [M, 2n] (gate in the first n, up in the second), and what is
  * quantised is act(gate) * up. `q`/`s` carry that product's codes and scales; `out_bf16`, when
  * present, also receives the product in bf16. */
-int r3d_gated_quant_fp8(long gate_up, long q, long s, long out_bf16, int M, int n, int group,
-                        int act, long stream);
+int r3d_gated_quant_fp8(int64_t gate_up, int64_t q, int64_t s, int64_t out_bf16, int M, int n, int group,
+                        int act, int64_t stream);
 
 /* Residual add, RMS norm and E4M3 quantiser in one pass, so the normalised row never goes back to
  * VRAM. `res` is the residual plane (in/out), 0 when the op has none. With it, the sum is stored
@@ -165,14 +165,14 @@ int r3d_gated_quant_fp8(long gate_up, long q, long s, long out_bf16, int M, int 
  * receives the bf16 values the codes were taken over. Pitches are in elements of their own operand,
  * `s_ld` in scales (dense: n/group). `group` must divide n; this pass has no zero-padded partial
  * group. */
-int r3d_rmsnorm_quant_fp8(long x, long res, long w, long q, long s, long ob, int M, int n,
+int r3d_rmsnorm_quant_fp8(int64_t x, int64_t res, int64_t w, int64_t q, int64_t s, int64_t ob, int M, int n,
                           int group, float eps, float wadd, int x_ld, int res_ld, int ob_ld,
-                          int q_ld, int s_ld, int wdt, long stream);
+                          int q_ld, int s_ld, int wdt, int64_t stream);
 
 /* y = code * scale, the read of a container's own quantised weight: group-wide f32 scales, E4M3 or
  * int8 codes. */
-int r3d_dequant(long q, long s, long y, int M, int n, int group, int q_dt, int s_ld, int y_ld,
-                long stream);
+int r3d_dequant(int64_t q, int64_t s, int64_t y, int M, int n, int group, int q_dt, int s_ld, int y_ld,
+                int64_t stream);
 
 /* ================================================================== r3d_gemm_*.hip
  *
@@ -183,10 +183,10 @@ int r3d_dequant(long q, long s, long y, int M, int n, int group, int q_dt, int s
  */
 
 /* bf16 (and f16) operands. `nt` 1 streams the weight with non-temporal loads. */
-int r3d_gemm_nt_bf16_m16(long a, long b, long y, int M, int N, int K, int a_ld, int y_ld, int sk,
-                         int wv, int nt, long scratch, long stream);
-int r3d_gemm_nt_bf16_tiled(long a, long b, long y, int M, int N, int K, int a_ld, int y_ld, int sk,
-                           int kb, int nt, long scratch, long stream);
+int r3d_gemm_nt_bf16_m16(int64_t a, int64_t b, int64_t y, int M, int N, int K, int a_ld, int y_ld, int sk,
+                         int wv, int nt, int64_t scratch, int64_t stream);
+int r3d_gemm_nt_bf16_tiled(int64_t a, int64_t b, int64_t y, int M, int N, int K, int a_ld, int y_ld, int sk,
+                           int kb, int nt, int64_t scratch, int64_t stream);
 
 /* A block-scaled fp8 weight: b is E4M3 codes, b_scale one scale per (pb1 rows of N, pb2 of K)
  * block, pb1/pb2 the container's block sizes (both default to `group`). The scale plane is bf16 in
@@ -194,9 +194,9 @@ int r3d_gemm_nt_bf16_tiled(long a, long b, long y, int M, int N, int K, int a_ld
  * kb})`) and f32 only under the separate dtype `fp8a8f32`. a is bf16 (fp8a16, no a_scale) or E4M3
  * codes with per-(row, group) f32 a_scale (fp8a8). bs_dt is the scale plane's RadDataType:
  * RAD_BF16 reads bf16, anything else (0 included) reads f32. */
-int r3d_gemm_nt_q_fp8_ex(long a, long a_scale, long b, long b_scale, long y, int M, int N, int K,
+int r3d_gemm_nt_q_fp8_ex(int64_t a, int64_t a_scale, int64_t b, int64_t b_scale, int64_t y, int M, int N, int K,
                          int group, int pb1, int pb2, int a_ld, int y_ld, int sk, int nt,
-                         long scratch, int bs_dt, long stream, long bias);
+                         int64_t scratch, int bs_dt, int64_t stream, int64_t bias);
 
 /* ================================================================== r3d_attn_paged_h128.hip
  *
@@ -204,18 +204,18 @@ int r3d_gemm_nt_q_fp8_ex(long a, long a_scale, long b, long b_scale, long y, int
  * [num_seqs, blocks] block table; `seqused` per-sequence lengths; cu_seqlens, when present, the
  * ragged query layout; k_descale / v_descale the per-(seq, head) fp8 cache descales.
  */
-int r3d_attn_decode_h128(long q, long kv, long bt, long seqused, long k_desc, long v_desc,
-                         long cu, long out, int num_seqs, int q_len, int head_dim, int gqa,
+int r3d_attn_decode_h128(int64_t q, int64_t kv, int64_t bt, int64_t seqused, int64_t k_desc, int64_t v_desc,
+                         int64_t cu, int64_t out, int num_seqs, int q_len, int head_dim, int gqa,
                          int n_head, int block_size, int bt_cols, int bt_rs, int bt_cs,
                          int max_ctx, int window, int causal,
-                         float scale, int kv_dt, long q_ld, long out_ld, int splits, long scratch,
-                         long stream);
-int r3d_attn_prefill_h128(long q, long kv, long bt, long seqused, long k_desc, long v_desc,
-                          long cu, long out, int num_seqs, int q_len, int head_dim, int gqa,
+                         float scale, int kv_dt, int64_t q_ld, int64_t out_ld, int splits, int64_t scratch,
+                         int64_t stream);
+int r3d_attn_prefill_h128(int64_t q, int64_t kv, int64_t bt, int64_t seqused, int64_t k_desc, int64_t v_desc,
+                          int64_t cu, int64_t out, int num_seqs, int q_len, int head_dim, int gqa,
                           int n_head, int block_size, int bt_cols, int bt_rs, int bt_cs,
                           int max_ctx, int window, int causal,
-                          float scale, int kv_dt, long q_ld, long out_ld, long scratch,
-                          long stream);
+                          float scale, int kv_dt, int64_t q_ld, int64_t out_ld, int64_t scratch,
+                          int64_t stream);
 
 /* ================================================================== r3d_gemm_fp8a8_tiled.hip
  *
@@ -224,9 +224,9 @@ int r3d_attn_prefill_h128(long q, long kv, long bt, long seqused, long k_desc, l
  * container's two planes behind one operand, as the row's layout hook presents them; the plain
  * two-tensor form is the same entry with bs_row dense.
  */
-int r3d_gemm_nt_q_fp8_tiled(long a, long a_scale, long b_codes, long b_scale, long y, int M, int N,
+int r3d_gemm_nt_q_fp8_tiled(int64_t a, int64_t a_scale, int64_t b_codes, int64_t b_scale, int64_t y, int M, int N,
                             int K, int group, int a_ld, long long b_row, int as_ld, long long bs_row,
-                            int y_ld, int nt, long stream);
+                            int y_ld, int nt, int64_t stream);
 
 /* ================================================================== r3d_gemm_mxfp4a8.hip
  *
@@ -236,12 +236,12 @@ int r3d_gemm_nt_q_fp8_tiled(long a, long a_scale, long b_codes, long b_scale, lo
  * 0 meaning dense. No zero point (symmetric scale); a reserved e8 (0, 255) is refused. M <= 16
  * takes the m16 launcher, M >= 17 the tiled one.
  */
-int r3d_gemm_nt_q_mxfp4a8_m16(long a, long a_scale, long b, long b_scale, long y, int M, int N,
-                              int K, int group, int a_ld, int y_ld, long long e8_row, long stream,
+int r3d_gemm_nt_q_mxfp4a8_m16(int64_t a, int64_t a_scale, int64_t b, int64_t b_scale, int64_t y, int M, int N,
+                              int K, int group, int a_ld, int y_ld, long long e8_row, int64_t stream,
                                int alu);
-int r3d_gemm_nt_q_mxfp4a8_tiled(long a, long a_scale, long b_codes, long b_scale, long y, int M,
+int r3d_gemm_nt_q_mxfp4a8_tiled(int64_t a, int64_t a_scale, int64_t b_codes, int64_t b_scale, int64_t y, int M,
                                 int N, int K, int group, int a_ld, long long b_row, int as_ld,
-                                long long e8_row, int y_ld, int nt, long stream, int alu);
+                                long long e8_row, int y_ld, int nt, int64_t stream, int alu);
 
 /* ================================================================== r3d_gemm_inta8.hip
  *
@@ -252,10 +252,10 @@ int r3d_gemm_nt_q_mxfp4a8_tiled(long a, long a_scale, long b_codes, long b_scale
  * dequant is code times scale. M <= 16 only; prefill heights are served by the tiled rows, and the
  * 8-bit grid at prefill heights is declared outside this unit.
  */
-int r3d_gemm_nt_q_w4a8_m16(long a, long a_scale, long b, long b_scale, long y, int M, int N,
-                           int K, int a_ld, int y_ld, long long b_rb, long long sb_rb, long stream);
-int r3d_gemm_nt_q_w8a8_m16(long a, long a_scale, long b, long b_scale, long y, int M, int N,
-                           int K, int a_ld, int y_ld, long long b_rb, long long sb_rb, long stream);
+int r3d_gemm_nt_q_w4a8_m16(int64_t a, int64_t a_scale, int64_t b, int64_t b_scale, int64_t y, int M, int N,
+                           int K, int a_ld, int y_ld, long long b_rb, long long sb_rb, int64_t stream);
+int r3d_gemm_nt_q_w8a8_m16(int64_t a, int64_t a_scale, int64_t b, int64_t b_scale, int64_t y, int M, int N,
+                           int K, int a_ld, int y_ld, long long b_rb, long long sb_rb, int64_t stream);
 
 /* ================================================================== r3d_vocab_bf16.hip
  *
@@ -264,8 +264,8 @@ int r3d_gemm_nt_q_w8a8_m16(long a, long a_scale, long b, long b_scale, long y, i
 
 /* logits[M, n_vocab] = x[M, n_embd] @ lm_head[n_vocab, n_embd]^T: a decode arm for M <= 16 and a
  * prefill arm above, over a vocabulary-wide N. */
-int r3d_logits_gemm_bf16(long x, long lm, long y, int M, int n_vocab, int n_embd, int x_ld,
-                         int y_ld, int sk, int nt, long scratch, long stream);
+int r3d_logits_gemm_bf16(int64_t x, int64_t lm, int64_t y, int M, int n_vocab, int n_embd, int x_ld,
+                         int y_ld, int sk, int nt, int64_t scratch, int64_t stream);
 
 /* ================================================================== r3d_sample_f32.hip
  * The sampler, and the vocabulary row it starts from.
@@ -284,68 +284,68 @@ int r3d_logits_gemm_bf16(long x, long lm, long y, int M, int n_vocab, int n_embd
  *
  * M comes from the operand, never from the band, whose `M` is only an upper bound.
  */
-int r3d_row_topk(long x, long idx, long val, long pairs, int M, int N, int R, int x_dt,
+int r3d_row_topk(int64_t x, int64_t idx, int64_t val, int64_t pairs, int M, int N, int R, int x_dt,
                  long long x_ld, long long idx_ld, long long val_ld, long long pairs_ld,
-                 int vocab_off, long stream);
-int r3d_sample_argmax(long lg, long tok, int M, int n_vocab, long long lg_ld, long stream);
-int r3d_sample_temp(long lg, long params, int M, int n_vocab, long long lg_ld, long stream);
-int r3d_sample_topk(long lg, long params, long ci, long cv, long pairs, int M, int n_vocab,
+                 int vocab_off, int64_t stream);
+int r3d_sample_argmax(int64_t lg, int64_t tok, int M, int n_vocab, long long lg_ld, int64_t stream);
+int r3d_sample_temp(int64_t lg, int64_t params, int M, int n_vocab, long long lg_ld, int64_t stream);
+int r3d_sample_topk(int64_t lg, int64_t params, int64_t ci, int64_t cv, int64_t pairs, int M, int n_vocab,
                     int n_cand, long long lg_ld, long long ci_ld, long long cv_ld,
-                    long long pairs_ld, int vocab_off, long stream);
-int r3d_sample_pick(long ci, long cv, long params, long tok, int M, int n_cand,
-                    long long ci_ld, long long cv_ld, long stream);
+                    long long pairs_ld, int vocab_off, int64_t stream);
+int r3d_sample_pick(int64_t ci, int64_t cv, int64_t params, int64_t tok, int M, int n_cand,
+                    long long ci_ld, long long cv_ld, int64_t stream);
 
 /* The four narrowing stages share one shape and edit `cand_idx` / `cand_val` in place: top-p is a
  * prefix rule in candidate order, min-p a floor under the best candidate's probability, typical a
  * band around the set's entropy, XTC the exclude-top-choices cut. */
-int r3d_sample_topp(long ci, long cv, long params, int M, int n_cand, long long ci_ld,
-                    long long cv_ld, long stream);
-int r3d_sample_minp(long ci, long cv, long params, int M, int n_cand, long long ci_ld,
-                    long long cv_ld, long stream);
-int r3d_sample_typical(long ci, long cv, long params, int M, int n_cand, long long ci_ld,
-                       long long cv_ld, long stream);
-int r3d_sample_xtc(long ci, long cv, long params, int M, int n_cand, long long ci_ld,
-                   long long cv_ld, long stream);
+int r3d_sample_topp(int64_t ci, int64_t cv, int64_t params, int M, int n_cand, long long ci_ld,
+                    long long cv_ld, int64_t stream);
+int r3d_sample_minp(int64_t ci, int64_t cv, int64_t params, int M, int n_cand, long long ci_ld,
+                    long long cv_ld, int64_t stream);
+int r3d_sample_typical(int64_t ci, int64_t cv, int64_t params, int M, int n_cand, long long ci_ld,
+                       long long cv_ld, int64_t stream);
+int r3d_sample_xtc(int64_t ci, int64_t cv, int64_t params, int M, int n_cand, long long ci_ld,
+                   long long cv_ld, int64_t stream);
 
 /* The pre-filters over the logits row. `hist` is the row's history of global token ids, i32
  * [M, max_hist]. Its window, and the rule that a token is penalised at its first occurrence in the
  * window, are libref's (`hist_window`); the descriptor's `fill_chunk` writes the window into the
  * params plane. `vocab_off` shifts the ids a stage reports, for a split vocabulary. */
-int r3d_sample_penalties(long lg, long params, long hist, int M, int n_vocab, long long lg_ld,
-                         long long hist_ld, int vocab_off, long stream);
-int r3d_sample_dry(long lg, long params, long hist, long breakers, int M, int n_vocab,
-                   long long lg_ld, long long hist_ld, int vocab_off, long stream);
-int r3d_sample_ngram_ban(long lg, long params, long hist, long ngram, long whitelist, int M,
+int r3d_sample_penalties(int64_t lg, int64_t params, int64_t hist, int M, int n_vocab, long long lg_ld,
+                         long long hist_ld, int vocab_off, int64_t stream);
+int r3d_sample_dry(int64_t lg, int64_t params, int64_t hist, int64_t breakers, int M, int n_vocab,
+                   long long lg_ld, long long hist_ld, int vocab_off, int64_t stream);
+int r3d_sample_ngram_ban(int64_t lg, int64_t params, int64_t hist, int64_t ngram, int64_t whitelist, int M,
                          int n_vocab, long long lg_ld, long long hist_ld, int vocab_off,
-                         long stream);
-int r3d_sample_mask(long lg, long params, long bitmask, int M, int n_vocab, long long lg_ld,
-                    int mask_rows, long stream);
+                         int64_t stream);
+int r3d_sample_mask(int64_t lg, int64_t params, int64_t bitmask, int M, int n_vocab, long long lg_ld,
+                    int mask_rows, int64_t stream);
 /* The gated MLP GEMM: b is E4M3 codes of N = 2n rows (gate rows [0,n), up rows [n,N)), b_scale one
  * bf16 scale per (group, group) block, as the container writes it. The row is narrowed to bf16 as
  * the unfused pair leaves it, gated (act: R3D_ACT_SILU | R3D_ACT_SIGMOID), narrowed again and coded
  * per `group` columns: q is the codes [M,n], scale the per-(row, group) amax scales, out_bf16 the
  * narrowed gated tensor if wanted (y_ld its row pitch, n when absent). M <= 64, sk == 1; no
  * scratch, because the row never leaves the registers. */
-int r3d_gemm_nt_q_gated(long a, long a_scale, long b, long b_scale, long q, long scale,
-                        long out_bf16, int M, int N, int K, int group, int act,
-                        int a_ld, int q_ld, int y_ld, int sk, int nt, long scratch, long stream);
+int r3d_gemm_nt_q_gated(int64_t a, int64_t a_scale, int64_t b, int64_t b_scale, int64_t q, int64_t scale,
+                        int64_t out_bf16, int M, int N, int K, int group, int act,
+                        int a_ld, int q_ld, int y_ld, int sk, int nt, int64_t scratch, int64_t stream);
 
 /* The same kernel naming the scale plane's dtype. The entry above passes RAD_BF16, the container's
  * form for this op; f32 is accepted and gives bit-identical results. */
-int r3d_gemm_nt_q_gated_ex(long a, long a_scale, long b, long b_scale, long q, long scale,
-                           long out_bf16, int M, int N, int K, int group, int act,
-                           int a_ld, int q_ld, int y_ld, int sk, int nt, long scratch,
-                           int bs_dt, long stream);
+int r3d_gemm_nt_q_gated_ex(int64_t a, int64_t a_scale, int64_t b, int64_t b_scale, int64_t q, int64_t scale,
+                           int64_t out_bf16, int M, int N, int K, int group, int act,
+                           int a_ld, int q_ld, int y_ld, int sk, int nt, int64_t scratch,
+                           int bs_dt, int64_t stream);
 
 /* DFlash2's greedy walk over the candidate lattice. `hp` may be 0, meaning the plane of ones the
  * reference uses when the operand is absent. cand, unary and tokens have M * steps rows ordered
  * (sequence, step); `anchor` is a row of M * anchor_stride ids. */
-int r3d_dflash_select(long cand, long unary, long hp, long anchor, long pred, long succ,
-                      long tokens, int M, int steps, int top_k, int rank, int n_vocab,
+int r3d_dflash_select(int64_t cand, int64_t unary, int64_t hp, int64_t anchor, int64_t pred, int64_t succ,
+                      int64_t tokens, int M, int steps, int top_k, int rank, int n_vocab,
                       int anchor_stride, long long cand_ld, long long un_ld, long long hp_ld,
-                      long long pred_ld, long long succ_ld, long long tok_ld, long stream);
-int r3d_sample_logprobs(long lg, long params, long stats, int M, int n_vocab, int k,
-                        long long lg_ld, long long stats_ld, int vocab_off, long stream);
+                      long long pred_ld, long long succ_ld, long long tok_ld, int64_t stream);
+int r3d_sample_logprobs(int64_t lg, int64_t params, int64_t stats, int M, int n_vocab, int k,
+                        long long lg_ld, long long stats_ld, int vocab_off, int64_t stream);
 
 }  /* extern "C" */
 

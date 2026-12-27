@@ -377,8 +377,18 @@ bool init_devices() {
     Global& g = G();
     if (hsa_init() != HSA_STATUS_SUCCESS) { g.why = "hsa_init failed"; return false; }
     g.kfd = open("/dev/kfd", O_RDWR | O_CLOEXEC);
-    if (g.kfd < 0) { g.why = fmt("/dev/kfd could not be opened: %s", std::strerror(errno)); return false; }
-    if (hsa_signal_create(0, 0, nullptr, &g.fault) != HSA_STATUS_SUCCESS || !interrupts(g.fault)) {
+    if (g.kfd < 0) {
+        const int kfd_error = errno;
+        // WSL's ROCDXG runtime owns its driver events. Do not pass those event IDs
+        // to Linux KFD ioctls, or treat a permission error on native KFD as WSL.
+        if (kfd_error != ENOENT || access("/dev/dxg", R_OK | W_OK) != 0) {
+            g.why = fmt("/dev/kfd could not be opened: %s", std::strerror(kfd_error));
+            return false;
+        }
+        RAD_INFO("device: WSL/DXG; AQL host waits use the ROCr signal API");
+    }
+    if (hsa_signal_create(0, 0, nullptr, &g.fault) != HSA_STATUS_SUCCESS ||
+        (g.kfd >= 0 && !interrupts(g.fault))) {
         g.why = "the runtime makes no interrupt signals, and every host wait blocks on one";
         return false;
     }
@@ -1136,6 +1146,9 @@ inline uint16_t header(hsa_packet_type_t type, int acq, int rel, bool barrier = 
 
 /* Whether the packet at `idx` must acquire at system scope, and the bookkeeping if it does. */
 inline int acquire_scope(Stream* s, uint64_t idx, bool forced) {
+    // WSL arguments are CPU-written host memory rather than uncached BAR stores.
+    // Acquire that memory on every dispatch, including replayed tapes.
+    if (G().kfd < 0) return HSA_FENCE_SCOPE_SYSTEM;
     const uint64_t ep = G().host_epoch.load(std::memory_order_acquire);
     const bool lap = (int64_t)idx - s->last_sys_acq >= (int64_t)(kQueuePackets / 2);
     if (forced || lap || s->epoch != ep) {
@@ -1484,6 +1497,26 @@ uint64_t& seen_age(uint32_t ev) {
 }
 
 int host_wait(hsa_signal_t sig) {
+    if (G().kfd < 0) {
+        // Public waits keep ROCDXG's event representation private. Both the
+        // completion and fault signal participate, just as in the KFD path.
+        // wait_any has relaxed semantics; the acquire loads below are required.
+        if (!sig.handle) return RAD_E_INVAL;
+        Stall st("a ROCr synchronisation");
+        hsa_signal_t signals[] = {sig, G().fault};
+        hsa_signal_condition_t conditions[] = {HSA_SIGNAL_CONDITION_EQ, HSA_SIGNAL_CONDITION_NE};
+        hsa_signal_value_t values[] = {0, 0};
+        const uint64_t timeout = std::max<uint64_t>(1, G().ts_freq / 1000) * kStallMs;
+        while (hsa_signal_load_scacquire(sig) != 0) {
+            if (G().faulted.load(std::memory_order_acquire)) return RAD_E_DEVICE;
+            (void)hsa_amd_signal_wait_any(2, signals, conditions, values, timeout,
+                                          HSA_WAIT_STATE_BLOCKED, nullptr);
+            st.check();
+        }
+        if (G().faulted.load(std::memory_order_acquire)) return RAD_E_DEVICE;
+        G().host_epoch.fetch_add(1, std::memory_order_acq_rel);
+        return RAD_OK;
+    }
     if (hsa_signal_load_scacquire(sig) != 0) {
         if (!interrupts(sig)) {
             device_set_error("a host wait on a signal that raises no interrupt");
@@ -1683,6 +1716,35 @@ void stream_close(Stream* s) {
     delete s;
 }
 
+// A successful access grant does not prove a CPU-writable VRAM mapping.
+// Keep BAR-backed arguments when supported; ROCDXG and CPU-inaccessible GPU
+// pools use coherent host memory for both argument rings and recorded tapes.
+bool alloc_kernargs(int ord, size_t bytes, void** out) {
+    bool host_args = G().kfd < 0 || G().dev[(size_t)ord].host_kargs;
+    if (!host_args) {
+        hsa_amd_memory_pool_access_t access = HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED;
+        const auto status = hsa_amd_agent_memory_pool_get_info(
+            G().cpu, G().dev[(size_t)ord].vram,
+            HSA_AMD_AGENT_MEMORY_POOL_INFO_ACCESS, &access);
+        // A successful allow_access call does not create a writable CPU mapping
+        // when the pool says NEVER_ALLOWED (e.g. native Linux with a small BAR).
+        // Use the existing coherent-host path when CPU access is not proven.
+        host_args = status != HSA_STATUS_SUCCESS ||
+                    access == HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED;
+    }
+    const auto pool = host_args ? G().host_fine : G().dev[(size_t)ord].vram;
+    const auto accessor = host_args ? G().dev[(size_t)ord].agent : G().cpu;
+    *out = nullptr;
+    if (hsa_amd_memory_pool_allocate(pool, bytes, 0, out) != HSA_STATUS_SUCCESS)
+        return false;
+    if (hsa_amd_agents_allow_access(1, &accessor, nullptr, *out) != HSA_STATUS_SUCCESS) {
+        hsa_amd_memory_pool_free(*out);
+        *out = nullptr;
+        return false;
+    }
+    return true;
+}
+
 int a_stream_create(RadStream* out, int high_priority) {
     if (!out) return RAD_E_INVAL;
     int ord = 0;
@@ -1735,15 +1797,10 @@ int a_stream_create(RadStream* out, int high_priority) {
     hsa_amd_profiling_set_profiler_enabled(s->q, 1);
     if (high_priority) hsa_amd_queue_set_priority(s->q, HSA_AMD_QUEUE_PRIORITY_HIGH);
     void* ka = nullptr;
-    hsa_amd_memory_pool_t kpool = d.host_kargs ? G().host_fine : d.vram;
-    hsa_agent_t kpeer = d.host_kargs ? d.agent : G().cpu;
-    if (hsa_amd_memory_pool_allocate(kpool, (size_t)(s->mask + 2) * kKargSlot, 0, &ka) !=
-            HSA_STATUS_SUCCESS ||
-        hsa_amd_agents_allow_access(1, &kpeer, nullptr, ka) != HSA_STATUS_SUCCESS) {
-        if (ka) hsa_amd_memory_pool_free(ka);   /* allocated, then refused access */
+    if (!alloc_kernargs(ord, (size_t)(s->mask + 2) * kKargSlot, &ka)) {
         hsa_queue_destroy(s->q);
-        device_set_error("rad_stream_create: the kernel argument ring could not be placed in %s",
-                         d.host_kargs ? "pinned host memory" : "VRAM the host can write");
+        device_set_error("rad_stream_create: no kernel argument memory writable by the host "
+                         "and readable by the GPU");
         return RAD_E_DEVICE;
     }
     s->karg = static_cast<char*>(ka);
@@ -1973,7 +2030,11 @@ Sig* sig_get(bool irq) {
     g->irq = irq;
     const hsa_status_t st = irq ? hsa_signal_create(0, 0, nullptr, &g->h)
                                 : hsa_amd_signal_create(0, 0, nullptr, HSA_AMD_SIGNAL_AMD_GPU_ONLY, &g->h);
-    if (st != HSA_STATUS_SUCCESS || (irq && !interrupts(g->h))) return nullptr;
+    if (st != HSA_STATUS_SUCCESS) return nullptr;
+    if (irq && G().kfd >= 0 && !interrupts(g->h)) {
+        hsa_signal_destroy(g->h);
+        return nullptr;
+    }
     p.by_handle[g->h.handle] = g.get();
     return g.release();
 }
@@ -2214,13 +2275,8 @@ RadTape a_tape_end(int keep) {
     if (!t->karg_host.empty()) {
         const Dev& d = G().dev[(size_t)ord];
         void* ka = nullptr;
-        /* Padded by a slot: a chained kernel played from here reads its record's place
-         * (RAD_CHAIN_KARG_OFF) past its own arguments. */
-        hsa_amd_memory_pool_t pool = d.host_kargs ? G().host_fine : d.vram;
-        hsa_agent_t peer = d.host_kargs ? d.agent : G().cpu;
-        if (hsa_amd_memory_pool_allocate(pool, t->karg_host.size() + kKargSlot, 0, &ka) !=
-                HSA_STATUS_SUCCESS ||
-            hsa_amd_agents_allow_access(1, &peer, nullptr, ka) != HSA_STATUS_SUCCESS) {
+        /* Chained kernels read a record slot past their own arguments. */
+        if (!alloc_kernargs(ord, t->karg_host.size() + kKargSlot, &ka)) {
             if (ka) hsa_amd_memory_pool_free(ka);
             device_set_error("the pass cannot be recorded: %zu bytes of kernel arguments could "
                              "not be placed in %s", t->karg_host.size(),

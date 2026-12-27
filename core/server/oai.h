@@ -67,6 +67,11 @@ enum class ApiShape { OpenAI, Anthropic, Responses, LlamaNative };
 
 struct PromptInput {
     std::vector<int32_t> tokens;
+    int32_t query_begin = -1, query_end = -1;
+    int32_t history_end = -1;
+    int32_t history_reuse_end = -1;
+    int32_t history_fallback_end = -1;
+    std::vector<std::pair<int32_t,int32_t>> message_spans;
     std::string          text;    /* the rendered prompt; needed for `echo` and for the logs */
     /* The media parts, processed and placed; null for a text prompt (Request::media). */
     std::shared_ptr<mm::PromptMedia> media;
@@ -88,6 +93,7 @@ struct OaiRequest {
     /* The client's conversation name (OpenRouter's `session_id`), "" if none; only a label on
      * /sessions. */
     std::string session_label;
+    std::string cache_owner;
     /* The build, as OpenAI's and llama.cpp's `system_fingerprint`. */
     std::string system_fingerprint;
 
@@ -174,6 +180,8 @@ struct OaiRequest {
 
 /* What the server needs to know about itself to validate a request. */
 struct OaiLimits {
+    bool capture_query_span = false;
+    bool capture_history_boundary = false;
     std::string model_id = "radiance";
     std::string version;                  /* the build, for `system_fingerprint` */
     int64_t     max_ctx = 0;              /* 0 = unknown, no length check */
@@ -382,6 +390,8 @@ struct UsageOut {
  * earliest choice's start to the latest choice's end. */
 struct TimingsOut {
     bool    valid = false;       /* some choice produced a token; nothing is reported otherwise */
+    int64_t image_decode_ns=0,image_preprocess_ns=0,image_queue_ns=0,image_encode_ns=0;
+    int64_t image_cache_hits=0,image_cache_misses=0,image_tokens=0;
     int64_t prompt_n = 0, cache_n = 0;
     double  prompt_ms = -1.0;    /* < 0: the engine did not report the admission */
     int64_t predicted_n = 0;

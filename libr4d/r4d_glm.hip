@@ -15,7 +15,7 @@ namespace {
 // columns read a clamped valid address and are never stored.
 template <int R, int C, int U>
 __global__ void __launch_bounds__(128)
-    gemm_nt_f32_tile_kernel(const uint16_t* x, const float* w, float* y, long xp, long wp, long yp,
+    gemm_nt_f32_tile_kernel(const uint16_t* x, const float* w, float* y, int64_t xp, int64_t wp, int64_t yp,
                             int m, int n, int k) {
     const int lane = threadIdx.x & 31, c0 = (blockIdx.x * 4 + (threadIdx.x >> 5)) * C,
               r0 = blockIdx.y * R;
@@ -23,9 +23,9 @@ __global__ void __launch_bounds__(128)
     const uint16_t* xr[R];
     const float* wc[C];
 #pragma unroll
-    for (int q = 0; q < R; ++q) xr[q] = x + (long)(r0 + q < m ? r0 + q : m - 1) * xp;
+    for (int q = 0; q < R; ++q) xr[q] = x + (int64_t)(r0 + q < m ? r0 + q : m - 1) * xp;
 #pragma unroll
-    for (int c = 0; c < C; ++c) wc[c] = w + (long)(c0 + c < n ? c0 + c : n - 1) * wp;
+    for (int c = 0; c < C; ++c) wc[c] = w + (int64_t)(c0 + c < n ? c0 + c : n - 1) * wp;
     float sum[R][C];
 #pragma unroll
     for (int q = 0; q < R; ++q)
@@ -73,13 +73,13 @@ __global__ void __launch_bounds__(128)
         if (r0 + q < m)
 #pragma unroll
             for (int c = 0; c < C; ++c)
-                if (c0 + c < n) y[(long)(r0 + q) * yp + c0 + c] = sum[q][c];
+                if (c0 + c < n) y[(int64_t)(r0 + q) * yp + c0 + c] = sum[q][c];
 }
 
 template <int R, int C, int U = 1>
 int gemm_f32_tile(RadStream stream, const RadTensor& x, const RadTensor& w, const RadTensor& y,
-                  long n, long k) {
-    const long m = x.shape[0];
+                  int64_t n, int64_t k) {
+    const int64_t m = x.shape[0];
     return R4D_EMIT(stream, (gemm_nt_f32_tile_kernel<R, C, U>),
                     dim3((unsigned)((n + 4 * C - 1) / (4 * C)), (unsigned)((m + R - 1) / R)),
                     dim3(128), 0, (const uint16_t*)x.data, (const float*)w.data, (float*)y.data,
@@ -88,7 +88,7 @@ int gemm_f32_tile(RadStream stream, const RadTensor& x, const RadTensor& w, cons
 int gemm_f32_body(const RadArgs* a, RadStream stream) {
     if (!a || a->n_t < 3) return RAD_E_INVAL;
     const auto &x = a->t[0], &w = a->t[1], &y = a->t[2];
-    const long n = r4d_geti_or(a, "N", 0), k = r4d_geti_or(a, "K", 0);
+    const int64_t n = r4d_geti_or(a, "N", 0), k = r4d_geti_or(a, "K", 0);
     if (x.dtype != RAD_BF16 || w.dtype != RAD_F32 || y.dtype != RAD_F32) return RAD_E_DTYPE;
     if (!x.data || !w.data || !y.data) return RAD_E_INVAL;
     if (n < 1 || n > 512 || k < 1 || k > 16384 || x.rank != 2 || w.rank != 2 || y.rank != 2 ||
@@ -104,7 +104,7 @@ int gemm_f32_body(const RadArgs* a, RadStream stream) {
      * steps is 2 to 2.5 times as fast as one step at N 288 up to 16 rows, and about 3 times at N 32
      * at every count below 64; at N 288 from 17 rows 8x1 with 8 steps is faster.
      * A projection of a few columns has too few waves for wide tiles at any M. */
-    const long rows = x.shape[0];
+    const int64_t rows = x.shape[0];
     if (n <= 8) return gemm_f32_tile<4, 1>(stream, x, w, y, n, k);
     if (rows <= 16 || (rows < 64 && n < 128)) return gemm_f32_tile<2, 2, 16>(stream, x, w, y, n, k);
     if (rows < 64) return gemm_f32_tile<8, 1, 8>(stream, x, w, y, n, k);
@@ -143,16 +143,16 @@ __device__ __forceinline__ unsigned long long router_wave_max(unsigned long long
 // lane below `k` returns its slot's expert as written to `ids`.
 template <int OWN>
 __device__ __forceinline__ int router_sigmoid_row(const float* logits, const float* bias, int* ids,
-                                                  float* weights, long lp, long bp, long ip,
-                                                  long wp, int r, int ne, int k, int norm,
+                                                  float* weights, int64_t lp, int64_t bp, int64_t ip,
+                                                  int64_t wp, int r, int ne, int k, int norm,
                                                   float factor, int lane) {
     float p[OWN];
     unsigned long long key[OWN];
 #pragma unroll
     for (int i = 0; i < OWN; ++i) {
         const int e = lane + 32 * i, s = e < ne ? e : 0;
-        p[i] = 1.0f / (1.0f + expf(-logits[(long)r * lp + s]));
-        key[i] = e < ne ? router_rank_key(p[i] + bias[(long)s * bp], e) : 0ull;
+        p[i] = 1.0f / (1.0f + expf(-logits[(int64_t)r * lp + s]));
+        key[i] = e < ne ? router_rank_key(p[i] + bias[(int64_t)s * bp], e) : 0ull;
     }
     unsigned long long below = ~0ull, mine = 0;
     for (int j = 0; j < k; ++j) {
@@ -178,8 +178,8 @@ __device__ __forceinline__ int router_sigmoid_row(const float* logits, const flo
         total += __int_as_float(__builtin_amdgcn_readlane(__float_as_int(chosen), j));
     const float mult = norm ? factor / (total + 1e-20f) : factor;
     if (lane < k) {
-        ids[(long)r * ip + lane] = e;
-        weights[(long)r * wp + lane] = chosen * mult;
+        ids[(int64_t)r * ip + lane] = e;
+        weights[(int64_t)r * wp + lane] = chosen * mult;
     }
     return e;
 }
@@ -191,7 +191,7 @@ __device__ __forceinline__ int router_sigmoid_row(const float* logits, const flo
 template <int OWN>
 __global__ void __launch_bounds__(128)
     router_group_wave_kernel(const float* logits, const float* bias, int* ids, float* weights,
-                             long lp, long bp, long ip, long wp, int m, int ne, int k, int ng,
+                             int64_t lp, int64_t bp, int64_t ip, int64_t wp, int m, int ne, int k, int ng,
                              int kg, int norm, float factor) {
     const int lane = threadIdx.x & 31, r = blockIdx.x * 4 + (threadIdx.x >> 5);
     if (r >= m) return;
@@ -200,8 +200,8 @@ __global__ void __launch_bounds__(128)
 #pragma unroll
     for (int i = 0; i < OWN; ++i) {
         const int e = lane + 32 * i, s = e < ne ? e : 0;
-        p[i] = 1.0f / (1.0f + expf(-logits[(long)r * lp + s]));
-        rank[i] = e < ne ? p[i] + bias[(long)s * bp] : -INFINITY;
+        p[i] = 1.0f / (1.0f + expf(-logits[(int64_t)r * lp + s]));
+        rank[i] = e < ne ? p[i] + bias[(int64_t)s * bp] : -INFINITY;
     }
     float group = -INFINITY;
     for (int g = 0; g < ng; ++g) {
@@ -266,14 +266,14 @@ __global__ void __launch_bounds__(128)
         total += __int_as_float(__builtin_amdgcn_readlane(__float_as_int(chosen), j));
     const float mult = norm ? factor / (total + 1e-20f) : factor;
     if (lane < k) {
-        ids[(long)r * ip + lane] = e;
-        weights[(long)r * wp + lane] = chosen * mult;
+        ids[(int64_t)r * ip + lane] = e;
+        weights[(int64_t)r * wp + lane] = chosen * mult;
     }
 }
 template <int OWN>
 __global__ void __launch_bounds__(128)
     router_sigmoid_wave_kernel(const float* logits, const float* bias, int* ids, float* weights,
-                               long lp, long bp, long ip, long wp, int m, int ne, int k, int norm,
+                               int64_t lp, int64_t bp, int64_t ip, int64_t wp, int m, int ne, int k, int norm,
                                float factor) {
     const int lane = threadIdx.x & 31, r = blockIdx.x * 4 + (threadIdx.x >> 5);
     if (r >= m) return;
@@ -289,7 +289,7 @@ template <int OWN, uint32_t NW, bool INV>
 __global__ void __launch_bounds__(NW * 32)
     router_sigmoid_scatter_kernel(const float* logits, const float* bias, int* ids, float* weights,
                                   int32_t* sorted, int32_t* off, int32_t* cnt, uint16_t* gate,
-                                  int32_t* inv, long lp, long bp, long ip, long wp, long gp, int m,
+                                  int32_t* inv, int64_t lp, int64_t bp, int64_t ip, int64_t wp, int64_t gp, int m,
                                   int ne, int n_local, int k, int norm, float factor, int base,
                                   r4d_moesort::Protect prot) {
     __shared__ r4d_moesort::ScatterLds<NW> sl;
@@ -302,7 +302,7 @@ __global__ void __launch_bounds__(NW * 32)
         if (lane < k)
             sl.e[r * k + lane] =
                 e >= 0 && e < n_local ? r4d_moesort::sort_place(e, (uint32_t)n_local, prot) : -1;
-        if (gate && !lane) gate[(long)r * gp] = f32_to_bf16(1.0f);
+        if (gate && !lane) gate[(int64_t)r * gp] = f32_to_bf16(1.0f);
     }
     lds_barrier();
     r4d_moesort::scatter_small_place<NW, INV>(sorted, off, cnt, (uint32_t)(m * k),
@@ -311,7 +311,7 @@ __global__ void __launch_bounds__(NW * 32)
 int router_body(const RadArgs* a, RadStream stream) {
     if (!a || a->n_t < 4) return RAD_E_INVAL;
     const auto &lg = a->t[0], &bias = a->t[1], &ids = a->t[2], &w = a->t[3];
-    const long ne = r4d_geti_or(a, "n_expert", 0), k = r4d_geti_or(a, "top_k", 0);
+    const int64_t ne = r4d_geti_or(a, "n_expert", 0), k = r4d_geti_or(a, "top_k", 0);
     const float factor = (float)r4d_getf(a, "route_scale", 0);
     if (lg.dtype != RAD_F32 || bias.dtype != RAD_F32 || ids.dtype != RAD_I32 || w.dtype != RAD_F32)
         return RAD_E_DTYPE;
@@ -338,7 +338,7 @@ int router_body(const RadArgs* a, RadStream stream) {
 int router_group_body(const RadArgs* a, RadStream stream) {
     if (!a || a->n_t < 4) return RAD_E_INVAL;
     const auto &lg = a->t[0], &bias = a->t[1], &ids = a->t[2], &w = a->t[3];
-    const long ne = r4d_geti_or(a, "n_expert", 0), k = r4d_geti_or(a, "top_k", 0),
+    const int64_t ne = r4d_geti_or(a, "n_expert", 0), k = r4d_geti_or(a, "top_k", 0),
                ng = r4d_geti_or(a, "n_group", 0), kg = r4d_geti_or(a, "topk_group", 0);
     const float factor = (float)r4d_getf(a, "route_scale", 0);
     if (lg.dtype != RAD_F32 || bias.dtype != RAD_F32 || ids.dtype != RAD_I32 || w.dtype != RAD_F32)
@@ -373,8 +373,8 @@ int router_scatter_body(const RadArgs* a, RadStream stream) {
     const RadTensor *sorted = &a->t[4], *off = &a->t[5], *cnt = &a->t[6];
     const RadTensor* gate = a->n_t > 7 ? r4d_opt(a, 7) : nullptr;
     const RadTensor* inv = a->n_t > 8 ? r4d_opt(a, 8) : nullptr;
-    const long ne = r4d_geti_or(a, "n_expert", 0), k = r4d_geti_or(a, "top_k", 0);
-    const long nl = r4d_geti_or(a, "n_local", ne), base = r4d_geti_or(a, "expert_base", 0);
+    const int64_t ne = r4d_geti_or(a, "n_expert", 0), k = r4d_geti_or(a, "top_k", 0);
+    const int64_t nl = r4d_geti_or(a, "n_local", ne), base = r4d_geti_or(a, "expert_base", 0);
     const float factor = (float)r4d_getf(a, "route_scale", 0);
     if (lg.dtype != RAD_F32 || bias.dtype != RAD_F32 || ids.dtype != RAD_I32 ||
         w.dtype != RAD_F32 || sorted->dtype != RAD_I32 || off->dtype != RAD_I32 ||
@@ -389,8 +389,8 @@ int router_scatter_body(const RadArgs* a, RadStream stream) {
         ids.stride[1] != 1 || w.stride[1] != 1 || lg.stride[0] < ne || ids.stride[0] < k ||
         w.stride[0] < k || bias.stride[0] < 1)
         return RAD_E_SHAPE;
-    const long m = lg.shape[0], T = m * k;
-    if (T > (long)r4d_moesort::kScatterSmall || nl < 1 || nl > ne || base < 0 || base + nl > ne ||
+    const int64_t m = lg.shape[0], T = m * k;
+    if (T > (int64_t)r4d_moesort::kScatterSmall || nl < 1 || nl > ne || base < 0 || base + nl > ne ||
         !r4d_contig(sorted) || !r4d_contig(off) || !r4d_contig(cnt) || r4d_numel(sorted) < T ||
         r4d_numel(off) < nl + 1 || r4d_numel(cnt) < nl ||
         (inv && (!r4d_contig(inv) || r4d_numel(inv) < T)))
@@ -410,7 +410,7 @@ int router_scatter_body(const RadArgs* a, RadStream stream) {
                     (int*)ids.data, (float*)w.data, (int32_t*)sorted->data, (int32_t*)off->data,   \
                     (int32_t*)cnt->data, gate ? (uint16_t*)gate->data : (uint16_t*)nullptr,        \
                     inv ? (int32_t*)inv->data : (int32_t*)nullptr, lg.stride[0], bias.stride[0],   \
-                    ids.stride[0], w.stride[0], (long)gp, (int)m, (int)ne, (int)nl, (int)k, norm,  \
+                    ids.stride[0], w.stride[0], (int64_t)gp, (int)m, (int)ne, (int)nl, (int)k, norm,  \
                     factor, (int)base, prot)
 #define R4D_RSS(OWN, NW)                                                                           \
     do {                                                                                           \
@@ -428,9 +428,9 @@ int router_scatter_body(const RadArgs* a, RadStream stream) {
 #undef R4D_RSS
 #undef R4D_RSS_I
 }
-__global__ void swiglu_clamped_kernel(const uint16_t* gu, uint16_t* y, long gp, long yp, int n,
+__global__ void swiglu_clamped_kernel(const uint16_t* gu, uint16_t* y, int64_t gp, int64_t yp, int n,
                                       float limit) {
-    const long r = blockIdx.x;
+    const int64_t r = blockIdx.x;
     const int i = blockIdx.y * 256 + threadIdx.x;
     if (i >= n) return;
     const float g = fminf(bf16_to_f32(gu[r * gp + i]), limit);
@@ -438,9 +438,9 @@ __global__ void swiglu_clamped_kernel(const uint16_t* gu, uint16_t* y, long gp, 
     y[r * yp + i] = f32_to_bf16((g / (1.0f + expf(-g))) * u);
 }
 // swiglu_step: the SiLU first, its value clipped above (Ling-3.0; vLLM's SwigluStepAndMul).
-__global__ void swiglu_step_kernel(const uint16_t* gu, uint16_t* y, long gp, long yp, int n,
+__global__ void swiglu_step_kernel(const uint16_t* gu, uint16_t* y, int64_t gp, int64_t yp, int n,
                                    float limit) {
-    const long r = blockIdx.x;
+    const int64_t r = blockIdx.x;
     const int i = blockIdx.y * 256 + threadIdx.x;
     if (i >= n) return;
     const float x = bf16_to_f32(gu[r * gp + i]);
@@ -451,7 +451,7 @@ __global__ void swiglu_step_kernel(const uint16_t* gu, uint16_t* y, long gp, lon
 int clamped_body(const RadArgs* a, RadStream stream, bool step = false) {
     if (!a || a->n_t < 2) return RAD_E_INVAL;
     const auto &gu = a->t[0], &y = a->t[1];
-    const long n = r4d_geti_or(a, "n", 0);
+    const int64_t n = r4d_geti_or(a, "n", 0);
     const float limit = (float)r4d_getf(a, "limit", 0);
     if (gu.dtype != RAD_BF16 || y.dtype != RAD_BF16) return RAD_E_DTYPE;
     if (n < 1 || n > INT_MAX / 2 || !std::isfinite(limit) || limit <= 0 || !gu.data || !y.data ||
@@ -472,9 +472,9 @@ int clamped_body(const RadArgs* a, RadStream stream, bool step = false) {
 // expression and each group quant_act_fp8_kernel's. The product is rounded to bf16 and read back
 // before the absmax because the separate quantiser reads the stored bf16 bytes.
 __global__ void __launch_bounds__(256)
-    swiglu_clamped_quant_kernel(const uint16_t* gu, uint16_t* y, uint8_t* q, float* s, long gp,
-                                long yp, long qp, long sp, int n, int nkb, float limit) {
-    const long r = blockIdx.x;
+    swiglu_clamped_quant_kernel(const uint16_t* gu, uint16_t* y, uint8_t* q, float* s, int64_t gp,
+                                int64_t yp, int64_t qp, int64_t sp, int n, int nkb, float limit) {
+    const int64_t r = blockIdx.x;
     const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5;
     for (int kb = wave; kb < nkb; kb += (int)(blockDim.x >> 5)) {
         const int c0 = kb * 128 + lane * 4;
@@ -511,7 +511,7 @@ int clamped_quant_body(const RadArgs* a, RadStream stream) {
     if (!a || a->n_t < 3) return RAD_E_INVAL;
     const auto &gu = a->t[0], &q = a->t[1], &sc = a->t[2];
     const RadTensor* y = a->n_t > 3 ? r4d_opt(a, 3) : nullptr;
-    const long n = r4d_geti_or(a, "n", 0), nkb = (n + 127) / 128;
+    const int64_t n = r4d_geti_or(a, "n", 0), nkb = (n + 127) / 128;
     const float limit = (float)r4d_getf(a, "limit", 0);
     if (gu.dtype != RAD_BF16 || q.dtype != RAD_F8E4M3 || sc.dtype != RAD_F32 ||
         (y && y->dtype != RAD_BF16))
@@ -529,7 +529,7 @@ int clamped_quant_body(const RadArgs* a, RadStream stream) {
     const unsigned thr = (unsigned)(nkb < 8 ? nkb : 8) * 32u;
     return R4D_EMIT(stream, swiglu_clamped_quant_kernel, dim3((unsigned)gu.shape[0]), dim3(thr), 0,
                     (const uint16_t*)gu.data, y ? (uint16_t*)y->data : (uint16_t*)nullptr,
-                    (uint8_t*)q.data, (float*)sc.data, gu.stride[0], y ? (long)y->stride[0] : 0L,
+                    (uint8_t*)q.data, (float*)sc.data, gu.stride[0], y ? (int64_t)y->stride[0] : 0L,
                     q.stride[0], sc.stride[0], (int)n, (int)nkb, limit);
 }
 }

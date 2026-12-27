@@ -6,7 +6,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
-#include <pthread.h>
+#include "platform/thread.h"
 #include <system_error>
 #include <thread>
 
@@ -72,7 +72,7 @@ private:
     }
 
     void work() {
-        pthread_setname_np(pthread_self(), "rad-rows");
+        platform::set_thread_name("rad-rows");
         std::unique_lock<std::mutex> lk(mu_);
         for (;;) {
             Loop* L = nullptr;

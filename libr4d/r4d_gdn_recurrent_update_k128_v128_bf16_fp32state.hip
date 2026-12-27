@@ -194,12 +194,12 @@ __device__ __forceinline__ float ru_act(float z, int kind) {
 //
 // CV is also the weight's type: 1 bf16, 2 f32, read as gdn_conv_update reads it.
 struct RuConv {
-  const unsigned short* x; long xpitch;   // the projection's [q | k | v] columns, row pitch
+  const unsigned short* x; int64_t xpitch;   // the projection's [q | k | v] columns, row pitch
   const void* w;                          // [conv_dim, R4D_GDN_CONV_W], bf16 or f32 (CV)
   const unsigned short* b;                // [conv_dim] or null
   unsigned short* cs;                     // the conv state cache
-  long cs_seq, cs_dim, cs_tok;
-  const int* cidx; long ci_stride;        // conv state slot per sequence; negative is padding
+  int64_t cs_seq, cs_dim, cs_tok;
+  const int* cidx; int64_t ci_stride;        // conv state slot per sequence; negative is padding
   unsigned int* ctr;                      // one arrival counter per (sequence, key head)
 };
 // NORM 4's arrival counters, one per (sequence, pair of value heads), are the same block's from
@@ -212,7 +212,7 @@ constexpr unsigned kRuPairCtr = 2048;
 // tail then this step's tokens. The launcher requires the window split to be R4D_GDN_CONV_W - 2,
 // so these are the same stores.
 __device__ __forceinline__ void ru_conv_rewrite(unsigned short* sp, const unsigned short* hist,
-                                                const unsigned short* xs, int T, long cs_tok) {
+                                                const unsigned short* xs, int T, int64_t cs_tok) {
   constexpr int NH = R4D_GDN_CONV_W - 2;
 #pragma unroll
   for (int i = 0; i < NH; ++i) sp[(size_t)i * cs_tok] = hist[i + 1];
@@ -224,12 +224,12 @@ __device__ __forceinline__ void ru_conv_rewrite(unsigned short* sp, const unsign
 #define RU_PARAMS                                                                              \
   const unsigned short* __restrict__ q, const unsigned short* __restrict__ k, const           \
   unsigned short* __restrict__ v, const void* __restrict__ av, const void* __restrict__       \
-  bv, long ab_stride, const float* __restrict__ A_log, const float* __restrict__ dt_bias,     \
-  typename ru_state<SDT>::T* __restrict__ state, long st_slot, long st_head, unsigned         \
-  short* __restrict__ o, unsigned char* __restrict__ oq, float* __restrict__ os, long         \
-  oq_pitch, long os_ld, const int* __restrict__ cu, const int* __restrict__ sidx, long        \
+  bv, int64_t ab_stride, const float* __restrict__ A_log, const float* __restrict__ dt_bias,     \
+  typename ru_state<SDT>::T* __restrict__ state, int64_t st_slot, int64_t st_head, unsigned         \
+  short* __restrict__ o, unsigned char* __restrict__ oq, float* __restrict__ os, int64_t         \
+  oq_pitch, int64_t os_ld, const int* __restrict__ cu, const int* __restrict__ sidx, int64_t        \
   sidx_stride, const int* __restrict__ naccept, const unsigned short* __restrict__ zg,        \
-  long zg_pitch, const float* __restrict__ nw, float neps, int nact, int H, int Hg, float     \
+  int64_t zg_pitch, const float* __restrict__ nw, float neps, int nact, int H, int Hg, float     \
   scale, float sp_thr, const RuConv cv
 template <int ABF16, int NORM, int VS, int NT, int ANC, int STG = 0, int SDT = 0,
           int CV = 0>
@@ -256,8 +256,9 @@ __device__ __forceinline__ void ru_update_body(RU_PARAMS)
   const int tid = threadIdx.x;
   const int row = (tid >> 1) + (VS > 1 ? blockIdx.z * NR : 0), half = tid & 1, k0 = half * RU_HK;
   const int hk = hv / (H / Hg);
-  /* Read early so their latency overlaps the prologue's loads. */
-  const float a_log_h = A_log[hv], dtb = dt_bias[hv];
+  /* A zero-token accepted-state fold has no projection inputs. Normal passes read these early
+   * so their latency overlaps the prologue's loads. */
+  const float a_log_h = empty ? 0.0f : A_log[hv], dtb = empty ? 0.0f : dt_bias[hv];
 
   // ---- CV: issue the convolution's inputs first so they are in flight during the anchor replay.
   // Thread tid owns one q|k channel of the key head (q below RU_K, k above) and, below RU_V, one v
@@ -837,11 +838,11 @@ static bool ru_anchor() {
 // `oq_i8` picks the folded quantiser's codes: E4M3 (0) or int8 (1); see the kernel's epilogue.
 static int ru_update_launch(
     const void* q, const void* k, const void* v, const void* a, const void* b,
-    long ab_stride, int ab_is_bf16, const void* A_log, const void* dt_bias, void* state,
-    long state_slot_stride, long state_head_stride, void* o, void* oq, void* os,
-    long oq_pitch, long os_ld, const void* cu,
-    const void* ssm_state_indices, long indices_stride, const void* num_accepted,
-    const void* z_gate, long z_pitch, const void* norm_weight, float norm_eps, int norm_act,
+    int64_t ab_stride, int ab_is_bf16, const void* A_log, const void* dt_bias, void* state,
+    int64_t state_slot_stride, int64_t state_head_stride, void* o, void* oq, void* os,
+    int64_t oq_pitch, int64_t os_ld, const void* cu,
+    const void* ssm_state_indices, int64_t indices_stride, const void* num_accepted,
+    const void* z_gate, int64_t z_pitch, const void* norm_weight, float norm_eps, int norm_act,
     int N, int H, int Hg, int K, int V, float scale, float softplus_thr, int state_fp16,
     void* stream, int oq_i8, bool anc)
 {
@@ -894,14 +895,14 @@ static int ru_update_launch(
   const int sdt = state_fp16 ? 1 : 0;
   // Bytes of state this launch writes: one slot per sequence under the anchor, one per candidate
   // without it.
-  const long slots_written = anc ? 1 : (long)indices_stride;
-  const long flood = (long)N * slots_written * state_slot_stride * (sdt ? 2 : 4);
-  const bool nt = flood <= (long)RU_NT_MB * 1024 * 1024;
+  const int64_t slots_written = anc ? 1 : (int64_t)indices_stride;
+  const int64_t flood = (int64_t)N * slots_written * state_slot_stride * (sdt ? 2 : 4);
+  const bool nt = flood <= (int64_t)RU_NT_MB * 1024 * 1024;
   // Anchor bounds: six columns are addressed (three anchor, three factor), and the factor block
   // (indices_stride tokens of RU_FSTR) must fit in one head's slice of a slot. Keep these before
   // the staged path, which returns early and is the shipped anchor path.
   if (anc && indices_stride < 6) return -4;
-  if (anc && (long)indices_stride * RU_FSTR > state_head_stride) return -3;
+  if (anc && (int64_t)indices_stride * RU_FSTR > state_head_stride) return -3;
   if (ab_is_bf16 && !nm0 && vs == 1 && indices_stride <= RU_TMAX) {
 #define RU_PICKSTG2(ANCC, SDTC)                                                               \
   do { if (nt) RU_LAUNCH(1, 0, 1, 1, ANCC, 1, SDTC);                                          \
@@ -922,13 +923,45 @@ static int ru_update_launch(
   return (int)hipGetLastError();
 }
 
+// Optional accepted-state export, versioned independently of kernel dispatch.
+// state = two contiguous [heads,128,128] slots, first anchor then factors.
+// Caller has fenced its producer and owns the clone exclusively. Synchronous;
+// leaves the live sequence and the process's anchor-mode setting untouched.
+extern "C" int rad_gdn_materialize_v1(void* state, int heads, int fp16, int accepted) {
+  if (!state || heads <= 0 || heads > 65535 || (fp16 != 0 && fp16 != 1) ||
+      accepted < 0 || accepted > RU_TMAX || (int64_t)accepted * RU_FSTR > RU_MARK_OFF)
+    return -1;
+  hipStream_t stream = nullptr;
+  int* meta = nullptr;
+  int status = 0;
+  const int host[9] = {0, 0, 0, 0, 0, 1, 1, 1, accepted};
+  if (hipStreamCreateWithFlags(&stream, hipStreamNonBlocking) != hipSuccess) return -2;
+  if (hipMalloc((void**)&meta, sizeof(host)) != hipSuccess) status = -3;
+  if (!status && hipMemcpyAsync(meta, host, sizeof(host), hipMemcpyHostToDevice, stream) != hipSuccess)
+    status = -4;
+  if (!status) {
+    const int64_t sh = RU_K * RU_V, ss = (int64_t)heads * sh;
+#define MATERIALIZE(SDT) hipLaunchKernelGGL((r4d_gdn_recurrent_update_kernel<0,0,1,0,1,0,SDT>), \
+      dim3(1,heads,1), dim3(RU_V*2), 0, stream, nullptr, nullptr, nullptr, nullptr, nullptr, 0, \
+      nullptr, nullptr, (ru_state<SDT>::T*)state, ss, sh, nullptr, nullptr, nullptr, 0, 0, \
+      meta, meta+2, 6, meta+8, nullptr, 0, nullptr, 0.0f, 0, heads, heads, 1.0f, 20.0f, RuConv{})
+    if (fp16) { MATERIALIZE(1); } else { MATERIALIZE(0); }
+#undef MATERIALIZE
+    if (hipGetLastError() != hipSuccess) status = -5;
+  }
+  if (hipStreamSynchronize(stream) != hipSuccess) status = -6;
+  if (meta && hipFree(meta) != hipSuccess) status = -7;
+  if (hipStreamDestroy(stream) != hipSuccess) status = -8;
+  return status;
+}
+
 extern "C" int r4d_gdn_recurrent_update_k128_v128_bf16_fp32state(
     const void* q, const void* k, const void* v, const void* a, const void* b,
-    long ab_stride, int ab_is_bf16, const void* A_log, const void* dt_bias, void* state,
-    long state_slot_stride, long state_head_stride, void* o, void* oq, void* os,
-    long oq_pitch, long os_ld, const void* cu,
-    const void* ssm_state_indices, long indices_stride, const void* num_accepted,
-    const void* z_gate, long z_pitch, const void* norm_weight, float norm_eps, int norm_act,
+    int64_t ab_stride, int ab_is_bf16, const void* A_log, const void* dt_bias, void* state,
+    int64_t state_slot_stride, int64_t state_head_stride, void* o, void* oq, void* os,
+    int64_t oq_pitch, int64_t os_ld, const void* cu,
+    const void* ssm_state_indices, int64_t indices_stride, const void* num_accepted,
+    const void* z_gate, int64_t z_pitch, const void* norm_weight, float norm_eps, int norm_act,
     int N, int H, int Hg, int K, int V, float scale, float softplus_thr, int state_fp16,
     void* stream)
 {
@@ -958,21 +991,21 @@ static unsigned int* ru_conv_ctr(RadStream s, const void* out) {
 // factor-block bounds are as in ru_update_launch. `w_f32` is the conv weight's type. `oq_i8`:
 // E4M3 codes (0), int8 (1), had_quant_act_i8g's rotated int8 (2), or those at IQ8R's one scale
 // per 256 columns (3). `chain`: the chained form (r4d_chain.h); the launch is the op's only one.
-static int ru_conv_recurrent_launch(const RuConv& cv, const void* a, const void* b, long ab_stride,
+static int ru_conv_recurrent_launch(const RuConv& cv, const void* a, const void* b, int64_t ab_stride,
                                     const void* A_log, const void* dt_bias, void* state,
-                                    long st_slot, long st_head, void* o, void* oq, void* os,
-                                    long oq_pitch, long os_ld, const void* cu, const void* sidx,
-                                    long sidx_stride, const void* nacc, const void* z,
-                                    long z_pitch, const void* nw, float neps, int nact, int N,
+                                    int64_t st_slot, int64_t st_head, void* o, void* oq, void* os,
+                                    int64_t oq_pitch, int64_t os_ld, const void* cu, const void* sidx,
+                                    int64_t sidx_stride, const void* nacc, const void* z,
+                                    int64_t z_pitch, const void* nw, float neps, int nact, int N,
                                     int H, int Hg, float scale, float thr, int state_fp16,
                                     RadStream stream, int oq_i8, bool anc, bool w_f32,
                                     bool chain) {
   if (anc && sidx_stride < 6) return RAD_E_SHAPE;
   if (anc && sidx_stride * RU_FSTR > st_head) return RAD_E_SHAPE;
   const int sdt = state_fp16 ? 1 : 0;
-  const long slots_written = anc ? 1 : sidx_stride;
-  const long flood = (long)N * slots_written * st_slot * (sdt ? 2 : 4);
-  const bool nt = flood <= (long)RU_NT_MB * 1024 * 1024;
+  const int64_t slots_written = anc ? 1 : sidx_stride;
+  const int64_t flood = (int64_t)N * slots_written * st_slot * (sdt ? 2 : 4);
+  const bool nt = flood <= (int64_t)RU_NT_MB * 1024 * 1024;
   const dim3 grid(N, H, 1), blk(RU_V * 2);
 #define RC_LAUNCH(NTC, ANCC, SDTC, CVC)                                                       \
   do { if (oq_i8 == 3) RC_LAUNCH_NM(4, NTC, ANCC, SDTC, CVC);                                  \
@@ -1108,13 +1141,13 @@ extern "C" int r4d_rad_gdn_recurrent_update(const RadArgs* a, RadStream s) {
     /* Slot and head strides come from the tensor, so a cache with padded slots is served too
      * (see the header); the engine's own state cache is dense ([n_states, H, V, K] per layer). */
     return R4D_RAW(ru_update_launch(
-        q->data, k->data, v->data, ta->data, tb->data, (long)ab_stride, ab_is_bf16,
+        q->data, k->data, v->data, ta->data, tb->data, (int64_t)ab_stride, ab_is_bf16,
         alog->data, dtb->data, state->data,
-        (long)state->stride[0], (long)state->stride[1],
+        (int64_t)state->stride[0], (int64_t)state->stride[1],
         o->data, oq ? oq->data : nullptr, os ? os->data : nullptr,
-        oq ? (long)r4d_row_pitch(oq) : 0, os ? (long)r4d_row_pitch(os) : 0,
-        cu->data, sidx->data, (long)sidx->stride[0],
-        nacc ? nacc->data : nullptr, z ? z->data : nullptr, (long)z_row,
+        oq ? (int64_t)r4d_row_pitch(oq) : 0, os ? (int64_t)r4d_row_pitch(os) : 0,
+        cu->data, sidx->data, (int64_t)sidx->stride[0],
+        nacc ? nacc->data : nullptr, z ? z->data : nullptr, (int64_t)z_row,
         nw ? nw->data : nullptr,
         neps, nact, N, (int)H, (int)Hg, (int)K, (int)V, scale, thr, sfp16, s,
         oq && oq->dtype == RAD_I8 ? 1 : 0, anc != 0));
@@ -1226,21 +1259,21 @@ static int gdn_conv_recurrent_entry(const RadArgs* a, RadStream s, bool had) {
     if (z_row < 0) return R4D_NO(RAD_E_STRIDE);
 
     RuConv cv{};
-    cv.x = (const unsigned short*)x->data;  cv.xpitch = (long)xpitch;
+    cv.x = (const unsigned short*)x->data;  cv.xpitch = (int64_t)xpitch;
     cv.w = cw->data; cv.b = cb ? (const unsigned short*)cb->data : nullptr;
     cv.cs = (unsigned short*)cst->data;
-    cv.cs_seq = (long)cst->stride[0]; cv.cs_dim = (long)cst->stride[1];
-    cv.cs_tok = (long)cst->stride[2];
-    cv.cidx = (const int*)cidx->data; cv.ci_stride = (long)cidx->stride[0];
+    cv.cs_seq = (int64_t)cst->stride[0]; cv.cs_dim = (int64_t)cst->stride[1];
+    cv.cs_tok = (int64_t)cst->stride[2];
+    cv.cidx = (const int*)cidx->data; cv.ci_stride = (int64_t)cidx->stride[0];
     cv.ctr = ru_conv_ctr(s, o->data);
     if (!cv.ctr) return R4D_NO(RAD_E_NOMEM);
 
     return ru_conv_recurrent_launch(
-        cv, ta->data, tb->data, (long)ab_stride, alog->data, dtb->data, state->data,
-        (long)state->stride[0], (long)state->stride[1], o->data, oq ? oq->data : nullptr,
-        os ? os->data : nullptr, oq ? (long)r4d_row_pitch(oq) : 0,
-        os ? (long)r4d_row_pitch(os) : 0, cu->data, sidx->data, (long)sidx->stride[0],
-        nacc ? nacc->data : nullptr, z->data, (long)z_row, nw->data, neps, nact, N, (int)H,
+        cv, ta->data, tb->data, (int64_t)ab_stride, alog->data, dtb->data, state->data,
+        (int64_t)state->stride[0], (int64_t)state->stride[1], o->data, oq ? oq->data : nullptr,
+        os ? os->data : nullptr, oq ? (int64_t)r4d_row_pitch(oq) : 0,
+        os ? (int64_t)r4d_row_pitch(os) : 0, cu->data, sidx->data, (int64_t)sidx->stride[0],
+        nacc ? nacc->data : nullptr, z->data, (int64_t)z_row, nw->data, neps, nact, N, (int)H,
         (int)Hg, scale, thr, state->dtype == RAD_F16 ? 1 : 0, s,
         wide ? 3 : had ? 2 : oq && oq->dtype == RAD_I8 ? 1 : 0, anc != 0,
         cw->dtype == RAD_F32,

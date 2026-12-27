@@ -22,6 +22,7 @@
  */
 #pragma once
 #include "../rad_internal.h"
+#include "../platform/file.h"
 
 #include <string>
 #include <unordered_map>
@@ -77,8 +78,9 @@ private:
     int read_legacy(const uint8_t* p, uint64_t n);
     int read_gguf(const uint8_t* p, uint64_t n);
 
-    int         fd_ = -1;
-    uint8_t*    map_ = nullptr;
+    platform::File file_;
+    platform::FileView view_;
+    const uint8_t* map_ = nullptr;
     uint64_t    map_bytes_ = 0;
     bool        gguf_ = false;
     std::string path_, dataset_;

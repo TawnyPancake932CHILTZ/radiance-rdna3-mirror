@@ -166,7 +166,7 @@ __global__ __launch_bounds__(NTHR) void r3dh_gdn_chunk_scan_kernel(
     const float* __restrict__ gcs, const float* __restrict__ beta,
     const typename cs_state<SDT>::T* __restrict__ h0, unsigned short* __restrict__ o,
     typename cs_state<SDT>::T* __restrict__ ht, const int* __restrict__ cu,
-    const int* __restrict__ sidx, long sidx_stride, long st_slot, long st_head,
+    const int* __restrict__ sidx, int64_t sidx_stride, int64_t st_slot, int64_t st_head,
     int H, int Hg, float scale)
 {
   __shared__ Smem s;
@@ -177,7 +177,7 @@ __global__ __launch_bounds__(NTHR) void r3dh_gdn_chunk_scan_kernel(
   // The state slot comes from the cache manager (sidx), not the batch position; without sidx the
   // kernel uses state[nq], valid only while slots match batch order. A row may name several slots
   // (speculative decode adds scratch slots); column 0 is the state and the only one used here.
-  const long si = sidx ? (long)sidx[(size_t)nq * sidx_stride] : (long)nq;
+  const int64_t si = sidx ? (int64_t)sidx[(size_t)nq * sidx_stride] : (int64_t)nq;
   if (si < 0) return;                                        // a padded row owns no state
   const size_t st_base = (size_t)si * st_slot + (size_t)hv * st_head;
   const int nchunk = (te - tb + BT - 1) / BT;
@@ -586,16 +586,16 @@ __global__ __launch_bounds__(NTHR) void r3dh_gdn_chunk_scan_kernel(
 extern "C" int r3dh_gdn_chunk_scan_k128_v128_c64_bf16_sidx(
     const void* q, const void* k, const void* v, const void* A, const void* g,
     const void* beta, const void* h0, void* o, void* ht, const void* cu,
-    const void* ssm_state_indices, long indices_stride, long state_slot_stride,
-    long state_head_stride,
+    const void* ssm_state_indices, int64_t indices_stride, int64_t state_slot_stride,
+    int64_t state_head_stride,
     int N, int H, int Hg, int K, int V, int bt, float scale, int state_fp16, void* stream)
 {
   if (K != KD || V != VD || bt != BT) return -1;
   // hq = hv / (H / Hg) truncates: H not a multiple of Hg would silently map v heads to the wrong
   // k heads. Refused with -2, as in the kkt_solve and recurrent_update siblings.
   if (Hg <= 0 || H % Hg) return -2;
-  const long st_head = state_head_stride > 0 ? state_head_stride : (long)VD * KD;
-  const long st_slot = state_slot_stride > 0 ? state_slot_stride : (long)H * VD * KD;
+  const int64_t st_head = state_head_stride > 0 ? state_head_stride : (int64_t)VD * KD;
+  const int64_t st_slot = state_slot_stride > 0 ? state_slot_stride : (int64_t)H * VD * KD;
   dim3 grid(V / BV, H, N), blk(NTHR);
 #define CS_LAUNCH(SDTC, H0C, HTC)                                                          \
   hipLaunchKernelGGL((r3dh_gdn_chunk_scan_kernel<SDTC, H0C, HTC>), grid, blk, 0,            \
@@ -717,8 +717,8 @@ extern "C" int r3dh_rad_gdn_chunk_scan(const RadArgs* a, RadStream s) {
     return R3DH_RAW(r3dh_gdn_chunk_scan_k128_v128_c64_bf16_sidx(
         q->data, k->data, v->data, A->data, g->data, bt->data,
         h0 ? h0->data : nullptr, o->data, ht ? ht->data : nullptr, cu->data,
-        sidx ? sidx->data : nullptr, sidx && sidx->rank >= 2 ? (long)sidx->stride[0] : 1,
-        (long)st_slot, (long)st_head,
+        sidx ? sidx->data : nullptr, sidx && sidx->rank >= 2 ? (int64_t)sidx->stride[0] : 1,
+        (int64_t)st_slot, (int64_t)st_head,
         N, (int)H, (int)Hg, (int)K, (int)V, (int)bt_chunk, scale, state_fp16, s));
 }
 

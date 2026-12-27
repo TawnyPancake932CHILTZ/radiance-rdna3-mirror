@@ -8,10 +8,10 @@
 #include "r3d_launch.h"
 
 // The low-level fp8 GEMM entry point (from r3d_gemm_fp8a16_nt_m1.hip)
-extern "C" int r3d_gemm_nt_q_fp8_ex(long a, long a_scale, long b, long b_scale, long y,
+extern "C" int r3d_gemm_nt_q_fp8_ex(int64_t a, int64_t a_scale, int64_t b, int64_t b_scale, int64_t y,
                                      int M, int N, int K, int group, int pb1, int pb2,
-                                     int a_ld, int y_ld, int sk, int nt, long scratch,
-                                     int bs_dt, long stream, long bias);
+                                     int a_ld, int y_ld, int sk, int nt, int64_t scratch,
+                                     int bs_dt, int64_t stream, int64_t bias);
 
 extern "C" int r3d_rad_gemm_nt_q_bias_fp8(const RadArgs* a, RadStream s)
 {
@@ -35,13 +35,13 @@ extern "C" int r3d_rad_gemm_nt_q_bias_fp8(const RadArgs* a, RadStream s)
     const int bs_dt = BS->dtype;
 
     // Run the GEMM with bias fused in
-    int rc = r3d_gemm_nt_q_fp8_ex((long)(uintptr_t)r3d_p(A),
-                                   AS ? (long)(uintptr_t)r3d_p(AS) : 0,
-                                   (long)(uintptr_t)r3d_p(B),
-                                   (long)(uintptr_t)r3d_p(BS),
-                                   (long)(uintptr_t)r3d_wp(Y),
+    int rc = r3d_gemm_nt_q_fp8_ex((int64_t)(uintptr_t)r3d_p(A),
+                                   AS ? (int64_t)(uintptr_t)r3d_p(AS) : 0,
+                                   (int64_t)(uintptr_t)r3d_p(B),
+                                   (int64_t)(uintptr_t)r3d_p(BS),
+                                   (int64_t)(uintptr_t)r3d_wp(Y),
                                    M, N, K, group, group, group, a_ld, y_ld,
-                                   0, 1, 0, bs_dt, (long)(uintptr_t)s,
-                                   (long)(uintptr_t)r3d_p(BI));
+                                   0, 1, 0, bs_dt, (int64_t)(uintptr_t)s,
+                                   (int64_t)(uintptr_t)r3d_p(BI));
     return rc == 0 ? RAD_OK : R3D_NO(RAD_E_DEVICE);
 }

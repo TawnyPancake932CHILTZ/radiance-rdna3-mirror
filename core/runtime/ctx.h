@@ -186,6 +186,11 @@ struct KVPoolBinding {
 int kvstage_run(Ctx* c, int group, int layer, bool after);
 
 struct CtxDesc {
+    using KvObserver = int (*)(void*, int, rad_kvgroup, int64_t,
+                              const RadTensor&, const RadTensor&, const RadBatch&, RadStream);
+    KvObserver kv_observer = nullptr;
+    KvObserver attention_observer = nullptr;
+    void* kv_observer_data = nullptr; // caller outlives Ctx and drains before destruction
     Program*        program     = nullptr;
     int             rank        = 0;
     int             slot        = -1;       /* RadBuildCtx::slot_base + rank: rad_slot(); -1 is the rank */
@@ -220,10 +225,16 @@ public:
     Ctx& operator=(const Ctx&) = delete;
 
     int  init(const CtxDesc& d);
+    // Allocate the exact planned device arena before KV, without binding ops or
+    // publishing buffers. Optional Windows placement experiment; no extra copy.
+    int  preallocate_device_arena(const Program& p);
     void shutdown();
 
     /* ---------------------------------------------------------- the hot path */
     int issue(rad_op h, const RadOperand* opd, int n_opd, int64_t n);
+    bool kv_observing() const { return kv_observer_ && in_step_ && batch_ && batch_->draft_pass == 0; }
+    int kv_observe(int layer, rad_kvgroup group, int64_t head_dim, rad_op anchor,
+                   RadOperand q, RadOperand k, bool attention = false);
     /* A weight stager for the passes it arms for (runtime/stager.h); null for none. */
     void set_stager(OpStager* s) { stager_ = s; }
 
@@ -508,7 +519,7 @@ private:
      * differing dispatch. */
     enum TapeKind : uint8_t { kTapePlay = 0, kTapeTable = 1, kTapeHost = 2, kTapeRoute = 3,
                               kTapeXp = 4, kTapeXpMark = 5, kTapeXpStep = 6,
-                              kTapeKvStage = 7, kTapeKvStageAfter = 8 };
+                              kTapeKvStage = 7, kTapeKvStageAfter = 8, kTapeObserver = 9 };
     /* A prefetch call (Ctx::xp_predict), run again where the pass made it. */
     struct TapeXp {
         RadPrefetchNext next{};
@@ -532,11 +543,20 @@ private:
          * pass issued before it among them, which a play submits again without passing issue(). */
         bool             touch[2] = { false, false };
     };
+    struct TapeObserver {
+        int layer = 0;
+        rad_kvgroup group = 0;
+        int64_t head_dim = 0;
+        rad_op anchor = 0;
+        RadOperand q{}, k{};
+        bool attention = false;
+    };
     struct PassTape {
         uint64_t key = 0;
         RadTape  dev = nullptr;
         std::vector<TapeStep>  steps;
         std::vector<TapeHost>  host;
+        std::vector<TapeObserver> observers;
         std::vector<std::pair<int, RadRouting>> route;
         std::vector<TapeXp> xp;
         /* What the recording added to the Ctx's counters, and the bookkeeping it ended on. */
@@ -579,11 +599,17 @@ private:
     std::vector<uint64_t> tape_refused_;       /* keys whose pass could not be recorded */
     uint64_t              tape_told_ = 0;      /* draft passes whose first recording was logged */
     bool                  tape_on_ = false;    /* the backend can, and nothing needs every issue */
+    int                   observer_tape_mode_ = 0; // 0 off, 1 draft only, 2 live observer steps
     bool                  record_passes_ = true;   /* CtxDesc::record_passes */
+    CtxDesc::KvObserver kv_observer_ = nullptr;
+    CtxDesc::KvObserver attention_observer_ = nullptr;
+    void* kv_observer_data_ = nullptr;
     PassTape*             rec_ = nullptr;      /* the tape being recorded, while one is */
     int                   rec_mark_ = 0;       /* the backend record its current play step starts at */
     std::atomic<uint64_t> domain_epoch_{0};    /* bumped by set_op_domain */
 
+    int kv_observe_live(int layer, rad_kvgroup group, int64_t head_dim, rad_op anchor,
+                        RadOperand q, RadOperand k, bool attention);
     int      run_pass(const RadBatch* b);
     int      record_pass(const RadBatch* b, uint64_t key, PassTape* out);
     int      play_pass(PassTape& t);
@@ -765,6 +791,7 @@ private:
     Arena host_arena_;   /* only if the program declares RAD_DOMAIN_HOST buffers */
 
     const RadBatch* batch_ = nullptr;
+    bool in_step_ = false;  /* observer callbacks may borrow buffers only inside run_step */
 
     /* Per-issue tensor storage, bound into every IssuePlan::args.t at prepare. One array, because
      * issues do not nest. */
@@ -854,6 +881,7 @@ private:
     std::atomic<int64_t> pc_played_{0}, pc_recorded_{0}, pc_audited_{0};
     std::atomic<int64_t> pc_unkeyed_{0}, pc_refused_{0}, pc_first_{0};
     std::atomic<int64_t> pc_dispatched_{0}, pc_unordered_{0};
+    bool arena_preallocated_ = false;
 };
 
 }  /* namespace rad */

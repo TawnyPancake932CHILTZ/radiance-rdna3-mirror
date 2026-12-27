@@ -586,7 +586,7 @@ inline void AttnGatedFP8::step(RadCtx* c, const RadBatch* batch, bool own_ar,
      * attention over its own query bounds (ArPieces::cu) that sees the cache up to its own end --
      * the first piece's position after its last row, the step's seqused for the second, which
      * reads the first piece's keys from the cache as a later chunk would. */
-    if (!own_ar && takes_pieces(batch, pieces)) {
+    if (!rad_kv_observing(c) && !own_ar && takes_pieces(batch, pieces)) {
         const int64_t R = pieces->rows, hd = g.head_dim, qw = g.q_dim();
         const int64_t qgw = g.n_head * 2 * hd, kvw = g.n_head_kv * hd;
         const int64_t tpitch = kvb->block_table_pitch;
@@ -639,11 +639,12 @@ inline void AttnGatedFP8::step(RadCtx* c, const RadBatch* batch, bool own_ar,
     /* The out projection's weight, read beside the prologue and the attention (op_pf_o). */
     prefetch_beside(c, op_pf_o, o.w, T);
 
+    const bool observe = rad_kv_observing(c);
     /* Fused or unfused prologue. The fused kernel takes the whole [q|gate] projection and splits it
      * itself, and rotates k in place like the unfused ops. It reads one rotary component per
      * token, so a pass with media tokens (differing components) takes the unfused path with the
      * full [3, T] positions. */
-    const bool fuse_ok = T <= fused_rows && !rope_mixed(batch);
+    const bool fuse_ok = T <= fused_rows && !rope_mixed(batch) && !observe;
     /* A streamed group folds the streamed store into the prologue instead (op_fused_stream); one
      * whose layer has no mirror row leaves the store to store_cache, which fails the step. */
     const bool streamed = kvb && kvb->stream;
@@ -677,11 +678,16 @@ inline void AttnGatedFP8::step(RadCtx* c, const RadBatch* batch, bool own_ar,
                     bcol(w.qg, 0, g.head_dim, T), RAD_W(w_q_norm), brows(w.q, T));
         RAD_ISSUE_N(c, op_k_norm, T * g.n_head_kv,
                     brows(w.k, T), RAD_W(w_k_norm), brows(w.k, T));
+        if (observe)
+            rad_kv_observe(c, layer, kv, g.head_dim, op_rope_q, brows(w.q, T), brows(w.k, T));
         RAD_ISSUE(c, op_rope_q, brows(w.q, T), rope_posmc(g, batch, T));
         RAD_ISSUE(c, op_rope_k, brows(w.k, T), rope_posmc(g, batch, T));
     }
 
     if (!fused_kv && !folded_stream) store_cache(c, kvb, slot, T);
+
+    if (observe)
+        rad_kv_attention_observe(c, layer, kv, g.head_dim, op_attn, brows(w.q, T));
 
     /* Sparse attention issues one row per query. `attn_paged` indexes its block table and length
      * by row, and a row need not be a sequence, so T queries issued as T rows of q_len 1, each with

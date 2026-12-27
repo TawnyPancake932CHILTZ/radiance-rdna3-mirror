@@ -876,10 +876,10 @@ void attn_reduce(const Args A, long long nrows)
 
 namespace {
 
-int fill(Args& A, long q, long kv, long bt, long seqused, long k_desc, long v_desc, long cu,
-         long rows, int num_seqs, int q_len, int head_dim, int gqa, int n_head, int block_size,
+int fill(Args& A, int64_t q, int64_t kv, int64_t bt, int64_t seqused, int64_t k_desc, int64_t v_desc, int64_t cu,
+         int64_t rows, int num_seqs, int q_len, int head_dim, int gqa, int n_head, int block_size,
          int bt_cols, int bt_rs, int bt_cs, int max_ctx, int window, int causal, float scale,
-         int kv_dt, long q_ld, long out_ld, int splits, long scratch, int waves)
+         int kv_dt, int64_t q_ld, int64_t out_ld, int splits, int64_t scratch, int waves)
 {
     A = Args{};
     if (head_dim != kHeadDim) return -2;                            /* RAD_E_SHAPE */
@@ -1028,7 +1028,7 @@ int pick_splits(int tiles, int num_seqs, int kv_heads)
 
 static void dev_speak(const DevRec& r);   /* prints a DevRec; defined with the ring below */
 
-int launch(const Args& A, long out, long stream)
+int launch(const Args& A, int64_t out, int64_t stream)
 {
     Args B = A;
     B.out = (uint16_t*)(uintptr_t)out;
@@ -1136,11 +1136,11 @@ int launch(const Args& A, long out, long stream)
 
 }  // namespace
 
-extern "C" int r3d_attn_decode_h128(long q, long kv, long bt, long seqused, long k_desc,
-                                    long v_desc, long cu, long out, int num_seqs, int q_len,
+extern "C" int r3d_attn_decode_h128(int64_t q, int64_t kv, int64_t bt, int64_t seqused, int64_t k_desc,
+                                    int64_t v_desc, int64_t cu, int64_t out, int num_seqs, int q_len,
                                     int head_dim, int gqa, int n_head, int block_size, int bt_cols, int bt_rs, int bt_cs, int max_ctx,
-                                    int window, int causal, float scale, int kv_dt, long q_ld,
-                                    long out_ld, int splits, long scratch, long stream)
+                                    int window, int causal, float scale, int kv_dt, int64_t q_ld,
+                                    int64_t out_ld, int splits, int64_t scratch, int64_t stream)
 {
     /* With `cu` (the ragged descriptor) `q_len` is the query plane's row count (see the launchers'
      * header) and a sequence's rows are cu[s+1] - cu[s]. The width and split count are picked on
@@ -1163,11 +1163,11 @@ extern "C" int r3d_attn_decode_h128(long q, long kv, long bt, long seqused, long
     return launch(A, out, stream);
 }
 
-extern "C" int r3d_attn_prefill_h128(long q, long kv, long bt, long seqused, long k_desc,
-                                     long v_desc, long cu, long out, int num_seqs, int q_len,
+extern "C" int r3d_attn_prefill_h128(int64_t q, int64_t kv, int64_t bt, int64_t seqused, int64_t k_desc,
+                                     int64_t v_desc, int64_t cu, int64_t out, int num_seqs, int q_len,
                                      int head_dim, int gqa, int n_head, int block_size, int bt_cols, int bt_rs, int bt_cs,
                                      int max_ctx, int window, int causal, float scale, int kv_dt,
-                                     long q_ld, long out_ld, long scratch, long stream)
+                                     int64_t q_ld, int64_t out_ld, int64_t scratch, int64_t stream)
 {
     (void)scratch;                       /* the prefill kernel has no split pass, so no partials */
     /* Four waves with or without a descriptor. A rectangular prefill's q_len is the whole chunk, so
@@ -1609,14 +1609,14 @@ int attn_shim(const RadArgs* a, RadStream s, bool decode)
                                head_dim, gqa, n_head, block_size, (int)bt_cols, (int)bt_rs,
                                (int)bt_cs, max_ctx, window, causal, scale,
                                (int)KV->dtype, qld, old, splits,
-                               (long)(uintptr_t)(splits > 1 ? a->scratch : nullptr),
-                               (long)(uintptr_t)s)
+                               (int64_t)(uintptr_t)(splits > 1 ? a->scratch : nullptr),
+                               (int64_t)(uintptr_t)s)
         : r3d_attn_prefill_h128(r3d_addr(Q), r3d_addr(KV), r3d_addr(BT), r3d_addr(SU),
                                 r3d_addr(KDS), r3d_addr(VDS), r3d_addr(CU), r3d_addr(O), (int)n_seq,
                                 (int)(ragged ? rows : q_len), head_dim, gqa, n_head, block_size,
                                 (int)bt_cols, (int)bt_rs, (int)bt_cs, max_ctx, window,
                                 causal, scale, (int)KV->dtype, qld, old,
-                                (long)(uintptr_t)nullptr, (long)(uintptr_t)s);
+                                (int64_t)(uintptr_t)nullptr, (int64_t)(uintptr_t)s);
     if (e == 0) return RAD_OK;
     return R3D_NO(e == -1 ? RAD_E_DTYPE : e == -2 ? RAD_E_SHAPE
                         : e == -3 ? RAD_E_ALIGN : e == -4 ? RAD_E_DEVICE

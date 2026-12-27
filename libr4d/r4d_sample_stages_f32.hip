@@ -1089,8 +1089,8 @@ __global__ __launch_bounds__(kTopkThreads) void r4dchain_sample_merge_topk(
 
 static uint32_t host_pow2(uint32_t v) { uint32_t p = 1; while (p < v) p <<= 1; return p; }
 
-static int r4d_sample_temp_f32(long lg, long params, int M, int n_vocab, int lg_ld,
-                                   long stream, bool chain = false) {
+static int r4d_sample_temp_f32(int64_t lg, int64_t params, int M, int n_vocab, int lg_ld,
+                                   int64_t stream, bool chain = false) {
     if (!lg || !params) return R4D_NO(RAD_E_INVAL);
     if (M <= 0 || n_vocab <= 0) return R4D_NO(RAD_E_SHAPE);
     if (!lg_ld) lg_ld = n_vocab;
@@ -1102,8 +1102,8 @@ static int r4d_sample_temp_f32(long lg, long params, int M, int n_vocab, int lg_
     return hipGetLastError() == hipSuccess ? RAD_OK : R4D_NO(RAD_E_DEVICE);
 }
 
-static int r4d_sample_mask_f32(long lg, long params, long bitmask, int M, int n_vocab,
-                                   int mask_rows, int lg_ld, long stream) {
+static int r4d_sample_mask_f32(int64_t lg, int64_t params, int64_t bitmask, int M, int n_vocab,
+                                   int mask_rows, int lg_ld, int64_t stream) {
     if (!lg || !params || !bitmask) return R4D_NO(RAD_E_INVAL);
     if (M <= 0 || n_vocab <= 0 || mask_rows <= 0) return R4D_NO(RAD_E_SHAPE);
     if (!lg_ld) lg_ld = n_vocab;
@@ -1116,8 +1116,8 @@ static int r4d_sample_mask_f32(long lg, long params, long bitmask, int M, int n_
     return hipGetLastError() == hipSuccess ? RAD_OK : R4D_NO(RAD_E_DEVICE);
 }
 
-static int r4d_sample_penalties_f32(long lg, long params, long hist, int M, int n_vocab,
-                                        int hmax, int lg_ld, int vocab_off, long stream) {
+static int r4d_sample_penalties_f32(int64_t lg, int64_t params, int64_t hist, int M, int n_vocab,
+                                        int hmax, int lg_ld, int vocab_off, int64_t stream) {
     if (!lg || !params || !hist) return R4D_NO(RAD_E_INVAL);
     if (M <= 0 || n_vocab <= 0 || hmax <= 0) return R4D_NO(RAD_E_SHAPE);
     if (!lg_ld) lg_ld = n_vocab;
@@ -1131,8 +1131,8 @@ static int r4d_sample_penalties_f32(long lg, long params, long hist, int M, int 
 // 32 KiB, half a workgroup's LDS. The engine declares 2048.
 constexpr uint32_t kDryMaxHist = 16384;
 
-static int r4d_sample_dry_f32(long lg, long params, long hist, long brk, int M, int n_vocab,
-                                  int hmax, int lg_ld, int vocab_off, long stream) {
+static int r4d_sample_dry_f32(int64_t lg, int64_t params, int64_t hist, int64_t brk, int M, int n_vocab,
+                                  int hmax, int lg_ld, int vocab_off, int64_t stream) {
     if (!lg || !params || !hist) return R4D_NO(RAD_E_INVAL);
     if (M <= 0 || n_vocab <= 0 || hmax <= 0) return R4D_NO(RAD_E_SHAPE);
     if ((uint32_t)hmax > kDryMaxHist) return R4D_NO(RAD_E_SHAPE);
@@ -1144,8 +1144,8 @@ static int r4d_sample_dry_f32(long lg, long params, long hist, long brk, int M, 
     return hipGetLastError() == hipSuccess ? RAD_OK : R4D_NO(RAD_E_DEVICE);
 }
 
-static int r4d_sample_argmax_f32(long lg, long tok, int M, int n_vocab, int lg_ld,
-                                     long stream) {
+static int r4d_sample_argmax_f32(int64_t lg, int64_t tok, int M, int n_vocab, int lg_ld,
+                                     int64_t stream) {
     if (!lg || !tok) return R4D_NO(RAD_E_INVAL);
     if (M <= 0 || n_vocab <= 0) return R4D_NO(RAD_E_SHAPE);
     if (!lg_ld) lg_ld = n_vocab;
@@ -1163,8 +1163,8 @@ static int r4d_sample_argmax_f32(long lg, long tok, int M, int n_vocab, int lg_l
     return hipGetLastError() == hipSuccess ? RAD_OK : R4D_NO(RAD_E_DEVICE);
 }
 
-static int r4d_sample_logprobs_f32(long lg, long params, long stats, int M, int n_vocab, int k,
-                                   int lg_ld, int st_ld, int vocab_off, long stream) {
+static int r4d_sample_logprobs_f32(int64_t lg, int64_t params, int64_t stats, int M, int n_vocab, int k,
+                                   int lg_ld, int st_ld, int vocab_off, int64_t stream) {
     if (!lg || !stats) return R4D_NO(RAD_E_INVAL);
     if (M <= 0 || n_vocab <= 0 || k <= 0) return R4D_NO(RAD_E_SHAPE);
     if ((uint32_t)k > kMaxLogprobs) return R4D_NO(RAD_E_SHAPE);
@@ -1177,10 +1177,10 @@ static int r4d_sample_logprobs_f32(long lg, long params, long stats, int M, int 
     return hipGetLastError() == hipSuccess ? RAD_OK : R4D_NO(RAD_E_DEVICE);
 }
 
-static int r4d_sample_topk_f32(long lg, long params, long cand_idx, long cand_val, long pairs,
+static int r4d_sample_topk_f32(int64_t lg, int64_t params, int64_t cand_idx, int64_t cand_val, int64_t pairs,
                                    int M, int n_vocab, int n_cand,
                                    int lg_ld, int ci_ld, int cv_ld, int pr_ld, int vocab_off,
-                                   long stream, bool chain = false) {
+                                   int64_t stream, bool chain = false) {
     if (!lg || !params || !cand_idx || !cand_val) return R4D_NO(RAD_E_INVAL);
     if (M <= 0 || n_vocab <= 0 || n_cand <= 0) return R4D_NO(RAD_E_SHAPE);
     if ((uint32_t)n_cand > kMaxCand) return R4D_NO(RAD_E_SHAPE);
@@ -1201,8 +1201,8 @@ static int r4d_sample_topk_f32(long lg, long params, long cand_idx, long cand_va
 
 // `which` is 0 top_p, 1 min_p, 2 typical, 3 xtc: one entry point because the four differ by a
 // branch after the same two reductions, four rows in the table because the selector names ops.
-static int r4d_sample_narrow_f32(long cand_idx, long cand_val, long params, int M, int n_cand,
-                                     int which, int ci_ld, int cv_ld, long stream) {
+static int r4d_sample_narrow_f32(int64_t cand_idx, int64_t cand_val, int64_t params, int M, int n_cand,
+                                     int which, int ci_ld, int cv_ld, int64_t stream) {
     if (!cand_idx || !cand_val || !params) return R4D_NO(RAD_E_INVAL);
     if (M <= 0 || n_cand <= 0) return R4D_NO(RAD_E_SHAPE);
     if (which < 0 || which > 3) return R4D_NO(RAD_E_SHAPE);
@@ -1214,8 +1214,8 @@ static int r4d_sample_narrow_f32(long cand_idx, long cand_val, long params, int 
     return hipGetLastError() == hipSuccess ? RAD_OK : R4D_NO(RAD_E_DEVICE);
 }
 
-static int r4d_sample_pick_f32(long cand_idx, long cand_val, long params, long tok,
-                                   int M, int n_cand, int ci_ld, int cv_ld, long stream,
+static int r4d_sample_pick_f32(int64_t cand_idx, int64_t cand_val, int64_t params, int64_t tok,
+                                   int M, int n_cand, int ci_ld, int cv_ld, int64_t stream,
                                    bool chain = false) {
     if (!cand_idx || !cand_val || !params || !tok) return R4D_NO(RAD_E_INVAL);
     if (M <= 0 || n_cand <= 0) return R4D_NO(RAD_E_SHAPE);
@@ -1228,9 +1228,9 @@ static int r4d_sample_pick_f32(long cand_idx, long cand_val, long params, long t
     return hipGetLastError() == hipSuccess ? RAD_OK : R4D_NO(RAD_E_DEVICE);
 }
 
-static int r4d_sample_merge_topk_f32(long gathered, long params, long cand_idx, long cand_val,
+static int r4d_sample_merge_topk_f32(int64_t gathered, int64_t params, int64_t cand_idx, int64_t cand_val,
                                          int M, int n_in, int n_cand,
-                                         int gt_ld, int ci_ld, int cv_ld, long stream,
+                                         int gt_ld, int ci_ld, int cv_ld, int64_t stream,
                                          bool chain = false) {
     if (!gathered || !params || !cand_idx || !cand_val) return R4D_NO(RAD_E_INVAL);
     if (M <= 0 || n_in <= 0 || n_cand <= 0) return R4D_NO(RAD_E_SHAPE);
@@ -1311,7 +1311,7 @@ extern "C" int r4d_rad_sample_temp(const RadArgs* a, RadStream s) {
     /* The chained form at decode heights, where the row resolved with `chain`. */
     const bool ch = r4d_geti_or(a, "chain", 0) != 0 && M <= 64;
     return r4d_sample_temp_f32(r4d_addr(lg), r4d_addr(pr), (int)M, (int)nv, (int)ld,
-                               (long)(uintptr_t)s, ch);
+                               (int64_t)(uintptr_t)s, ch);
 }
 
 extern "C" int r4d_rad_sample_mask(const RadArgs* a, RadStream s) {
@@ -1330,7 +1330,7 @@ extern "C" int r4d_rad_sample_mask(const RadArgs* a, RadStream s) {
     const long long rows = r4d_numel(bm) / (words > 0 ? words : 1);
     if (rows <= 0) return R4D_NO(RAD_E_SHAPE);
     return r4d_sample_mask_f32(r4d_addr(lg), r4d_addr(pr), r4d_addr(bm), (int)M, (int)nv,
-                               (int)rows, (int)ld, (long)(uintptr_t)s);
+                               (int)rows, (int)ld, (int64_t)(uintptr_t)s);
 }
 
 /* `history` is [M, max_hist] int32 of global token ids, row m's window addressed by its hist_off /
@@ -1361,10 +1361,10 @@ static int penal(const RadArgs* a, int dry, RadStream s) {
         if (hmax > (long long)kDryMaxHist) return R4D_NO(RAD_E_SHAPE);
         return r4d_sample_dry_f32(r4d_addr(lg), r4d_addr(pr), r4d_addr(h),
                                   b ? r4d_addr(b) : 0, (int)M, (int)nv, (int)hmax, (int)ld,
-                                  (int)voff, (long)(uintptr_t)s);
+                                  (int)voff, (int64_t)(uintptr_t)s);
     }
     return r4d_sample_penalties_f32(r4d_addr(lg), r4d_addr(pr), r4d_addr(h), (int)M, (int)nv,
-                                    (int)hmax, (int)ld, (int)voff, (long)(uintptr_t)s);
+                                    (int)hmax, (int)ld, (int)voff, (int64_t)(uintptr_t)s);
 }
 
 extern "C" int r4d_rad_sample_penalties(const RadArgs* a, RadStream s) {
@@ -1381,7 +1381,7 @@ extern "C" int r4d_rad_sample_argmax(const RadArgs* a, RadStream s) {
     R4D_NEED(dt_i32(tok));
     if (!r4d_contig(tok) || r4d_numel(tok) < M) return R4D_NO(RAD_E_SHAPE);
     return r4d_sample_argmax_f32(r4d_addr(lg), r4d_addr(tok), (int)M, (int)nv, (int)ld,
-                                 (long)(uintptr_t)s);
+                                 (int64_t)(uintptr_t)s);
 }
 
 /* stats [M, 2 + 2k] f32: max, sum of exp(l - max), then k (global id, logit) pairs. */
@@ -1404,7 +1404,7 @@ extern "C" int r4d_rad_sample_logprobs(const RadArgs* a, RadStream s) {
     const long long voff = r4d_pgeti_or(a->p, a->n_p, "vocab_off", 0);
     return r4d_sample_logprobs_f32(r4d_addr(lg), r4d_addr(pr), r4d_addr(st), (int)M, (int)nv,
                                    (int)k, (int)ld, (int)st_ld, (int)voff,
-                                   (long)(uintptr_t)s);
+                                   (int64_t)(uintptr_t)s);
 }
 
 /* ------------------------------------------------------------------ top-k */
@@ -1450,7 +1450,7 @@ extern "C" int r4d_rad_sample_topk(const RadArgs* a, RadStream s) {
     return r4d_sample_topk_f32(r4d_addr(lg), r4d_addr(pr), r4d_addr(ci), r4d_addr(cv),
                                pp ? r4d_addr(pp) : 0,
                                (int)M, (int)nv, (int)n_cand, (int)ld, (int)ci_ld, (int)cv_ld,
-                               (int)pr_ld, (int)voff, (long)(uintptr_t)s, ch);
+                               (int)pr_ld, (int)voff, (int64_t)(uintptr_t)s, ch);
 }
 
 /* ------------------------------------------------------------------ the narrowing stages */
@@ -1476,7 +1476,7 @@ static int narrow(const RadArgs* a, int which, RadStream s) {
 
     return r4d_sample_narrow_f32(r4d_addr(ci), r4d_addr(cv), r4d_addr(pr), (int)M,
                                  (int)n_cand, which, (int)ci_ld, (int)cv_ld,
-                                 (long)(uintptr_t)s);
+                                 (int64_t)(uintptr_t)s);
 }
 
 extern "C" int r4d_rad_sample_topp(const RadArgs* a, RadStream s)    { return narrow(a, 0, s); }
@@ -1511,7 +1511,7 @@ extern "C" int r4d_rad_sample_pick(const RadArgs* a, RadStream s) {
     const bool ch = r4d_geti_or(a, "chain", 0) != 0 && M <= 64;
     return r4d_sample_pick_f32(r4d_addr(ci), r4d_addr(cv), r4d_addr(pr), r4d_addr(tok),
                                (int)M, (int)n_cand, (int)ci_ld, (int)cv_ld,
-                               (long)(uintptr_t)s, ch);
+                               (int64_t)(uintptr_t)s, ch);
 }
 
 /* ------------------------------------------------------------------ merge_topk */
@@ -1547,5 +1547,5 @@ extern "C" int r4d_rad_sample_merge_topk(const RadArgs* a, RadStream s) {
     const bool ch = r4d_geti_or(a, "chain", 0) != 0 && M <= 64;
     return r4d_sample_merge_topk_f32(r4d_addr(gt), r4d_addr(pr), r4d_addr(ci), r4d_addr(cv),
                                      (int)M, (int)n_in, (int)n_cand, (int)per_row, (int)ci_ld,
-                                     (int)cv_ld, (long)(uintptr_t)s, ch);
+                                     (int)cv_ld, (int64_t)(uintptr_t)s, ch);
 }

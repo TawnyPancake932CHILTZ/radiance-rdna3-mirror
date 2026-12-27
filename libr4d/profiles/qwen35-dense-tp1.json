@@ -1,0 +1,29 @@
+{
+  "description": "Qwen3.8-27B IQR-V4 and MXFP4, TP1, CPU vision, DFlash2, FP8/packed KV and F32/F16 state",
+  "unit_defines": {
+    "r4d_attn_paged_h256_gqa6": ["R4D_PROFILE_QWEN35_DENSE_TP1=1"],
+    "r4d_fused_quant_fp8": ["R4D_PROFILE_QWEN35_DENSE_TP1=1"],
+    "r4d_rmsnorm_quant_i8": ["R4D_PROFILE_QWEN35_DENSE_TP1=1"],
+    "r4d_model_bf16": ["R4D_PROFILE_QWEN35_DENSE_TP1=1"]
+  },
+  "units": [
+    "r4d_attn_paged_h256_gqa6", "r4d_attn_paged_h128_gqa4",
+    "r4d_gdn_chunk_scan_k128_v128_c64_bf16", "r4d_gdn_conv_w4_h128_bf16",
+    "r4d_gdn_kkt_solve_k128_c64_bf16", "r4d_gdn_recurrent_update_k128_v128_bf16_fp32state",
+    "r4d_gdn_gated_rmsnorm_h128_bf16",
+    "r4d_gemm_bf16_nt_m16", "r4d_gemm_bf16_nt_m64", "r4d_gemm_bf16_nt_tiled",
+    "r4d_gemm_w2a8_nt", "r4d_gemm_w8a8_nt_m64", "r4d_gemm_w8a8_tiled",
+    "r4d_gemm_mxfp4a8_nt_m64", "r4d_gemm_mxfp4a8_tiled",
+    "r4d_gemm_mxfp4a8_decode", "r4d_gemm_mxfp4a8_gemv",
+    "r4d_gemm_fp8a16_nt_m1", "r4d_gemm_fp8a8",
+    "r4d_gemm_iqr", "r4d_iqr_embed", "r4d_logits_vocab",
+    "r4d_quant_act_fp8", "r4d_fused_quant_fp8",
+    "r4d_qsa_block_key_bf16", "r4d_qsa_score_bf16", "r4d_qsa_select_bf16",
+    "r4d_qsa_tail_store_bf16", "r4d_qsa_work_bf16",
+    "r4d_sample_chain_f32", "r4d_model_bf16", "r4d_cast_widen", "r4d_sample_stages_f32", "r4d_sample_ngram_f32",
+    "r4d_quant_act_i8", "r4d_rmsnorm_quant_i8", "r4d_qkv_norm_rope",
+    "r4d_had_quant_act_i8", "r4d_rmsnorm_had_quant_i8", "r4d_gated_had_quant_i8",
+    "r4d_qk_norm_rope_gate", "r4d_gdn_gated_norm_had_quant_i8", "r4d_rowtopk_bf16",
+    "r4d_dflash_conv_t2_g16_bf16", "r4d_dflash_select_bf16", "r4d_dflash_markov_bf16"
+  ]
+}

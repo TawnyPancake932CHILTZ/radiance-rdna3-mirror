@@ -4,10 +4,6 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace rad {
 
@@ -158,10 +154,8 @@ bool read_scalar(Cursor& c, uint32_t t, GgufKV& kv) {
 GgufFile::~GgufFile() { close(); }
 
 void GgufFile::close() {
-    if (base_) {
-        ::munmap(const_cast<uint8_t*>(base_), (size_t)file_bytes_);
-        base_ = nullptr;
-    }
+    view_.close();
+    base_ = nullptr;
     kv_.clear();
     tensors_.clear();
     kv_index_.clear();
@@ -177,26 +171,23 @@ int GgufFile::open(const char* path) {
     close();
     path_ = path ? path : "";
 
-    int fd = ::open(path_.c_str(), O_RDONLY);
-    if (fd < 0) {
-        RAD_ERR("gguf: open %s: %s", path_.c_str(), std::strerror(errno));
+    platform::File file;
+    std::string error;
+    if (!file.open(path_, platform::File::Read, &error)) {
+        RAD_ERR("gguf: open %s: %s", path_.c_str(), error.c_str());
         return RAD_E_IO;
     }
-    struct stat st{};
-    if (::fstat(fd, &st) != 0 || st.st_size <= 0) {
-        ::close(fd);
-        RAD_ERR("gguf: stat %s: %s", path_.c_str(), std::strerror(errno));
+    const int64_t bytes = file.size();
+    if (bytes <= 0) {
+        RAD_ERR("gguf: invalid file size: %s", path_.c_str());
         return RAD_E_IO;
     }
-    void* m = ::mmap(nullptr, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    ::close(fd);          /* the mapping keeps its own reference; the fd is not needed */
-    if (m == MAP_FAILED) {
-        RAD_ERR("gguf: mmap %s (%lld bytes): %s", path_.c_str(),
-                (long long)st.st_size, std::strerror(errno));
+    if (!view_.open(file, 0, bytes)) {
+        RAD_ERR("gguf: map %s (%lld bytes) failed", path_.c_str(), (long long)bytes);
         return RAD_E_IO;
     }
-    base_ = static_cast<const uint8_t*>(m);
-    file_bytes_ = (uint64_t)st.st_size;
+    base_ = view_.data();
+    file_bytes_ = static_cast<uint64_t>(bytes);
     /* Every refusal from here on unmaps the file. */
     auto fail = [this] {
         close();

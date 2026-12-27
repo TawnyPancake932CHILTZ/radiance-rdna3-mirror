@@ -6,6 +6,7 @@
  */
 #pragma once
 #include "../rad_internal.h"
+#include "../platform/file.h"
 
 #include <string>
 #include <unordered_map>
@@ -46,8 +47,9 @@ public:
     const std::string&           path()     const { return path_; }
 
 private:
-    int         fd_ = -1;
-    uint8_t*    map_ = nullptr;
+    platform::File file_;
+    platform::FileView view_;
+    const uint8_t* map_ = nullptr;
     uint64_t    map_bytes_ = 0;
     std::string path_, metadata_;
     std::vector<StTensor> tensors_;

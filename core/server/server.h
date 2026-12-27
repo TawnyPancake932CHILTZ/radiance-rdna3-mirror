@@ -75,6 +75,7 @@ struct Deps {
         std::function<std::string()> json;
     };
     ControlVectorSwitch control_vector;
+    std::function<std::string()> integration_monitor;
 };
 
 struct ServerOptions {
@@ -139,6 +140,9 @@ struct ServerOptions {
     int64_t     default_max_tokens = 0;     /* 0: what the context leaves (OaiLimits) */
     int64_t     max_tokens_cap = 0;         /* 0: none */
     int         max_n = 8;
+    bool        capture_query_span = false;
+    bool        capture_history_boundary = false;
+    std::function<std::string(const Request&)> validate_request;
     int64_t     max_stops = 64;
     int64_t     max_stop_bytes = 4096;
 

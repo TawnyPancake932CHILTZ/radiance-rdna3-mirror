@@ -26,7 +26,9 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#ifndef _WIN32
 #include <sys/types.h>
+#endif
 
 namespace rad {
 
@@ -50,6 +52,7 @@ private:
 
 /* What thread `tid` of this process is doing, as the report words it: state, wait channel, system
  * call. With `stack`, a thread waiting in user space is also asked for its frames. */
+#ifndef _WIN32
 std::string stall_describe_thread(pid_t tid, bool stack);
 
 /* One line of /proc/<pid>/task/<tid>/syscall in words: "running", "not in a system call", or the
@@ -59,5 +62,6 @@ std::string stall_decode_syscall(const std::string& line);
 /* `addr` as the module that maps it and its offset from the module's load base, "libfoo.so+0x1a2b":
  * the number addr2line takes for that module. */
 std::string stall_module_offset(uintptr_t addr);
+#endif
 
 }  /* namespace rad */

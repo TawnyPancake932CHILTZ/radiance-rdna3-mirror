@@ -97,10 +97,10 @@ int r3d_gdn_gated_rmsnorm_launch(const void* x, const void* z, const void* w, vo
 
 /* ------------------------------------------------------------------ the raw entry */
 
-extern "C" int r3d_gdn_gated_rmsnorm_h128(long x, long z, long w, long o, long long rows,
+extern "C" int r3d_gdn_gated_rmsnorm_h128(int64_t x, int64_t z, int64_t w, int64_t o, long long rows,
                                           long long xrow, long long zrow, long long orow,
                                           long long zheads, long long ztok, int width,
-                                          float eps, int act, long stream)
+                                          float eps, int act, int64_t stream)
 {
     if (!x || !z || !w || !o) return -1;
     if (width != kD || rows < 1) return -2;

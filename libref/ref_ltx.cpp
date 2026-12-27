@@ -17,6 +17,7 @@
 using namespace ref;
 
 namespace {
+constexpr double kLtxPi = 3.14159265358979323846;
 
 inline int64_t ldi(const RadTensor* t, int64_t i) { return ld_int(t->dtype, t->data, offlin(t, i)); }
 
@@ -76,7 +77,7 @@ int ref_rope_split(const RadArgs* a, RadStream) {
     if (rows <= 0 || P->rank < 1) return RAD_E_SHAPE;
     std::vector<float> freq((size_t)steps);
     for (int64_t k = 0; k < steps; ++k)
-        freq[(size_t)k] = (float)(std::pow(theta, linspace01(k, steps)) * M_PI / 2.0);
+        freq[(size_t)k] = (float)(std::pow(theta, linspace01(k, steps)) * kLtxPi / 2.0);
     const int64_t xs = laststride(X);
     REF_PAR_FOR(rows * nh * hd)
     for (int64_t r = 0; r < rows; ++r) {
@@ -668,8 +669,8 @@ int ref_bwe_up(const RadArgs* a, RadStream) {
     for (int64_t n = 0; n < K; ++n) {
         const float u = ((float)n / (float)r - (float)w) * 0.99f;
         const float uc = std::min(std::max(u, -6.0f), 6.0f);
-        const float cw = std::cos(uc * (float)M_PI / 6.0f / 2.0f);
-        const float pu = (float)M_PI * u;
+        const float cw = std::cos(uc * (float)kLtxPi / 6.0f / 2.0f);
+        const float pu = (float)kLtxPi * u;
         const float sinc = u == 0.0f ? 1.0f : std::sin(pu) / pu;
         f[(size_t)n] = round_dt(dt, sinc * (cw * cw) * 0.99f / (float)r);
     }

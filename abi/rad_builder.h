@@ -10,6 +10,7 @@
 #include "rad_abi.h"
 
 #ifdef __cplusplus
+#include <array>
 extern "C" {
 #endif
 
@@ -498,11 +499,21 @@ rad_op rad_decl_op(RadBuilder* b, const char* op,
  *                     RAD_PARAMS(RAD_RANGE("M",1,max_tok), RAD_INT("N",8192), RAD_INT("K",5120)),
  *                     RAD_WEIGHTS(w));
  */
+#ifdef __cplusplus
+// The temporary std::array lives through the enclosing call. The element count
+// uses an unevaluated expression so arguments with side effects run only once.
+// C compound-literal arrays are not addressable temporaries in GCC C++.
+#define RAD_PARAMS(...)   std::to_array<RadParam>({ __VA_ARGS__ }).data(), \
+                          (int)std::tuple_size_v<decltype(std::to_array<RadParam>({ __VA_ARGS__ }))>
+#define RAD_WEIGHTS(...)  std::to_array<rad_weight>({ __VA_ARGS__ }).data(), \
+                          (int)std::tuple_size_v<decltype(std::to_array<rad_weight>({ __VA_ARGS__ }))>
+#else
 #define RAD_PARAMS(...)   ((const RadParam[]){ __VA_ARGS__ }), \
                           (int)(sizeof((const RadParam[]){ __VA_ARGS__ }) / sizeof(RadParam))
-#define RAD_NOPARAMS      ((const RadParam*)0), 0
 #define RAD_WEIGHTS(...)  ((const rad_weight[]){ __VA_ARGS__ }), \
                           (int)(sizeof((const rad_weight[]){ __VA_ARGS__ }) / sizeof(rad_weight))
+#endif
+#define RAD_NOPARAMS      ((const RadParam*)0), 0
 #define RAD_NOWEIGHTS     ((const rad_weight*)0), 0
 #define RAD_OP(b, op, ...) rad_decl_op((b), (op), __VA_ARGS__)
 

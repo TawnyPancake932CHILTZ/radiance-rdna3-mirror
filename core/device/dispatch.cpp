@@ -27,7 +27,14 @@
 #include <thread>
 #include <chrono>
 #include <cstdint>
+#ifdef _WIN32
+#include <process.h>
+#include <io.h>
+#define getpid _getpid
+#define unlink _unlink
+#else
 #include <unistd.h>
+#endif
 
 /* The device rad_dev_set last bound on this thread. */
 static thread_local int t_device = 0;
@@ -96,15 +103,24 @@ static DeviceBackend g_host_beside_hip;
 
 static const DeviceBackend* select_backend() {
 #if defined(RAD_HAVE_HIP) && RAD_HAVE_HIP
+#if defined(RAD_USE_HIP_RUNTIME)
+    if (const DeviceBackend* b = hip_runtime_backend_if_present()) {
+        RAD_INFO("device: native HIP runtime backend, %d device(s) [%s]", b->count(), device_inventory(b).c_str());
+        return b;
+    }
+#else
     if (const DeviceBackend* b = aql_backend_if_present()) {
         RAD_INFO("device: AQL backend, %d device(s) [%s]", b->count(),
                  device_inventory(b).c_str());
         warn_cwsr_off();
         return b;
     }
+#endif
     RAD_INFO("device: built with HIP but no device is visible -- using the host backend");
     g_host_beside_hip = *host_backend();
+#if !defined(RAD_USE_HIP_RUNTIME)
     g_host_beside_hip.code_mark = aql_code_registered;
+#endif
     const DeviceBackend* b = &g_host_beside_hip;
 #else
     const DeviceBackend* b = host_backend();

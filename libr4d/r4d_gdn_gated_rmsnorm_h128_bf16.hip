@@ -32,16 +32,16 @@ void r4d_gdn_gated_rmsnorm_kernel(const unsigned short* __restrict__ x,
                                   const unsigned short* __restrict__ z,
                                   const float* __restrict__ w,
                                   unsigned short* __restrict__ o,
-                                  long rows, long xrow, long zrow, long orow,
-                                  long zheads, long ztok, float eps)
+                                  int64_t rows, int64_t xrow, int64_t zrow, int64_t orow,
+                                  int64_t zheads, int64_t ztok, float eps)
 {
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-  const long r = (long)blockIdx.x * GN_NW + warp;
+  const int64_t r = (int64_t)blockIdx.x * GN_NW + warp;
   if (r >= rows) return;
   const int d0 = lane * GN_DPL;
   // The gate may be a column view of a fused [q|k|v|z] projection: within a token the `zheads`
   // gate rows are `zrow` apart and the next token is `ztok` away. zheads <= 0 is the flat case.
-  const long zoff = zheads > 0 ? (r / zheads) * ztok + (r % zheads) * zrow : r * zrow;
+  const int64_t zoff = zheads > 0 ? (r / zheads) * ztok + (r % zheads) * zrow : r * zrow;
 
   const ushort4 xv = *(const ushort4*)(x + r * xrow + d0);
   float v[GN_DPL] = {bf2f(xv.x), bf2f(xv.y), bf2f(xv.z), bf2f(xv.w)};
@@ -65,8 +65,8 @@ void r4d_gdn_gated_rmsnorm_kernel(const unsigned short* __restrict__ x,
 }
 
 extern "C" int r4d_gdn_gated_rmsnorm_h128_bf16(const void* x, const void* z, const void* w,
-                                               void* o, long rows, long xrow, long zrow,
-                                               long orow, long zheads, long ztok, int width,
+                                               void* o, int64_t rows, int64_t xrow, int64_t zrow,
+                                               int64_t orow, int64_t zheads, int64_t ztok, int width,
                                                float eps, int act, void* stream)
 {
   if (width != GN_D) return -1;
@@ -134,8 +134,8 @@ extern "C" int r4d_rad_gdn_gated_rmsnorm(const RadArgs* a, RadStream s) {
     if (act != 0 && act != 1) return R4D_NO(RAD_E_INVAL);
 
     return R4D_RAW(r4d_gdn_gated_rmsnorm_h128_bf16(x->data, z->data, w->data, o->data,
-                                                   (long)rows, (long)xrow, (long)zrow,
-                                                   (long)orow, (long)zheads, (long)ztok,
+                                                   (int64_t)rows, (int64_t)xrow, (int64_t)zrow,
+                                                   (int64_t)orow, (int64_t)zheads, (int64_t)ztok,
                                                    (int)width, eps, act, s));
 }
 

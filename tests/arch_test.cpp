@@ -9218,6 +9218,18 @@ const char* const kW8a8Fused[] = { "rmsnorm_had_quant_i8g", "ar_rmsnorm_had_quan
                                    "gated_had_quant_i8g", "gate_had_quant_i8g",
                                    "gdn_conv_recurrent_update_had" };
 
+TEST(qwen35_w8a8_without_rope_table_uses_unfused_rope) {
+    MetaKV mk = q35w8a8_meta();
+    RadBuilder b;
+    b.undeclared.insert("rope_table");
+    w8a8_encs(&b);
+    RadBuildCtx ctx = build_ctx();
+    REQUIRE_EQ(qwen35_w8a8::declare(&b, mk.meta(), &ctx), RAD_OK);
+    CHECK(b.asked_undeclared.empty());
+    CHECK_EQ(count_op(b, "rope_table"), 0);
+    CHECK(count_op(b, "rope") > 0);
+}
+
 /* Where the `_had_quant_i8g` producers are not served, every trunk linear of a rotated int8
  * container is an i8a8h GEMM right behind its own had_quant_act_i8g, at one rank and two: 2
  * attention layers of four linears, 6 delta-net layers of two and 8 feed-forwards of two. None is

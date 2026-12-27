@@ -355,20 +355,20 @@ __global__ __launch_bounds__(THR) void ar_rmsnorm_quant_i8_kernel(
     signed char* __restrict__ q, float* __restrict__ S, uint16_t* __restrict__ yo,
     int4* peer_base, const int4* my_base, unsigned int* peer_flags, unsigned int* my_flags,
     unsigned int* seq_ctrs, int M, uint32_t n, float eps, float wadd, uint32_t r_ld, uint32_t y_ld,
-    int slot_stride16, int drain, int acq, unsigned int nbw, long stage) {
+    int slot_stride16, int drain, int acq, unsigned int nbw, int64_t stage) {
     if (CH::on) r4d_chain_wait();
     extern __shared__ uint16_t ybuf[];
     __shared__ float l1[THR / kWave], l2[THR / kWave], lm[THR / kWave];
     __shared__ unsigned int s_seq, s_slot;
     const int b = (int)blockIdx.x, nb = (int)gridDim.x;
     const uint32_t tid = threadIdx.x;
-    const int r0 = (int)(((long)b * M) / nb), r1 = (int)(((long)(b + 1) * M) / nb);
+    const int r0 = (int)(((int64_t)b * M) / nb), r1 = (int)(((int64_t)(b + 1) * M) / nb);
 
     r4d_ar_seq_take(seq_ctrs, nbw, s_seq, s_slot);   /* device-resident, replay-safe */
     const unsigned int sq = s_seq;
     int4* const ps = peer_base + (size_t)s_slot * slot_stride16;
     const int4* ms = my_base + (size_t)s_slot * slot_stride16;
-    const long md = r4d_archk_md(stage, my_base);   // the host mailbox's VRAM mirror (r4d_ar_seq.h)
+    const int64_t md = r4d_archk_md(stage, my_base);   // the host mailbox's VRAM mirror (r4d_ar_seq.h)
 
     /* push my rows into the peer's slot; `x` is a tight [M][n] of bf16 */
     const int wpr = (int)(n >> 3);
@@ -461,7 +461,7 @@ __global__ __launch_bounds__(THR) void ar_rmsnorm_quant_i8_wide_kernel(
     __shared__ unsigned int s_seq, s_slot;
     const int b = (int)blockIdx.x, nb = (int)gridDim.x;
     const uint32_t tid = threadIdx.x;
-    const int r0 = (int)(((long)b * M) / nb), r1 = (int)(((long)(b + 1) * M) / nb);
+    const int r0 = (int)(((int64_t)b * M) / nb), r1 = (int)(((int64_t)(b + 1) * M) / nb);
     const long long gate_word = r4d_ar_link_word(gate, tid);
 
     r4d_ar_seq_take(seq_ctrs, R4D_AR_WIDE_MAX_BLOCKS, s_seq, s_slot);   /* device-resident, replay-safe */
@@ -563,7 +563,7 @@ __device__ __forceinline__ void ar_rmsnorm_quant_i8_tail_body(
         const unsigned int s = s_seq;
         const int parity = (int)s_slot;
         int4* const x4 = (int4*)x;
-        const int n16 = (int)(((long)M * n) >> 3);
+        const int n16 = (int)(((int64_t)M * n) >> 3);
         const int base = n16 / WS, rem = n16 % WS;
         const int sh_max = base + (rem ? 1 : 0);
 #define R4D_TT_OFF(o) ((o) * base + ((o) < rem ? (o) : rem))
@@ -1015,12 +1015,15 @@ extern "C" int r4d_rad_rmsnorm_quant_i8g(const RadArgs* a, RadStream stream) {
 // owns whole rows). `grp` takes quant_act_i8g's grid (ar_rmsnorm_quant_i8g): `s` is [M][n / 128]
 // and n a multiple of 128. `chain` takes the chained form (r4d_chain.h), which the launch has at
 // the decode width of 1024 threads. Returns 0, or a negative code for a shape it does not serve.
-extern "C" int r4d_ar_rmsnorm_quant_i8(long peer_scratch, long my_scratch, long peer_flags,
-                                       long my_flags, long seq_ctrs, long slot_stride16,
-                                       long x, long res, long w, long wp, long sc, int sc_f32,
-                                       long y, long q, long s, int M, int n, float eps, float wadd,
-                                       int w_f32, int r_ld, int y_ld, long stream, int nblocks,
-                                       int drain, int acq, int grp, long stage, int chain) {
+extern "C" int r4d_ar_rmsnorm_quant_i8(int64_t peer_scratch, int64_t my_scratch, int64_t peer_flags,
+                                       int64_t my_flags, int64_t seq_ctrs, int64_t slot_stride16,
+                                       int64_t x, int64_t res, int64_t w, int64_t wp, int64_t sc, int sc_f32,
+                                       int64_t y, int64_t q, int64_t s, int M, int n, float eps, float wadd,
+                                       int w_f32, int r_ld, int y_ld, int64_t stream, int nblocks,
+                                       int drain, int acq, int grp, int64_t stage, int chain) {
+#if defined(R4D_PROFILE_QWEN35_DENSE_TP1)
+    return RAD_E_UNSUPPORTED;
+#else
     if (!x || !w || !q || !s) return -1;
     if (!peer_scratch || !my_scratch || !peer_flags || !my_flags || !seq_ctrs) return -1;
     if (M <= 0 || n <= 0) return -2;
@@ -1066,6 +1069,7 @@ extern "C" int r4d_ar_rmsnorm_quant_i8(long peer_scratch, long my_scratch, long 
 #undef R4D_ARQ8
 #undef R4D_ARQ8_T
     return hipGetLastError() == hipSuccess ? 0 : -4;
+#endif
 }
 
 // The four-rank form's launch. The IPC arguments are r4d_ar_oneshot_4rank_exact's -- each peer's
@@ -1075,19 +1079,19 @@ extern "C" int r4d_ar_rmsnorm_quant_i8(long peer_scratch, long my_scratch, long 
 // allocation's extent), returned as codes rather than thrown, for the reason this file gives.
 // The all-reduce is the one-shot. With `tail_nbt` blocks (positive) it is instead the standalone two-shot over words on that many blocks with the junction as its tail,
 // a block a row (ar_rmsnorm_quant_i8_tail_kernel), counting on the two words at `tail_ctr`.
-extern "C" int r4d_ar_rmsnorm_quant_i8_4rank(long peer_scratch0, long peer_scratch1,
-                                             long peer_scratch2, long peer_flags0,
-                                             long peer_flags1, long peer_flags2, long my_scratch,
-                                             long my_flags, long seq_ctrs, long slot_stride16,
-                                             long x, long res, long w, long wp, long sc,
-                                             int sc_f32, long y, long q, long s, int M, int n,
+extern "C" int r4d_ar_rmsnorm_quant_i8_4rank(int64_t peer_scratch0, int64_t peer_scratch1,
+                                             int64_t peer_scratch2, int64_t peer_flags0,
+                                             int64_t peer_flags1, int64_t peer_flags2, int64_t my_scratch,
+                                             int64_t my_flags, int64_t seq_ctrs, int64_t slot_stride16,
+                                             int64_t x, int64_t res, int64_t w, int64_t wp, int64_t sc,
+                                             int sc_f32, int64_t y, int64_t q, int64_t s, int M, int n,
                                              float eps, float wadd, int w_f32, int r_ld, int y_ld,
-                                             int rank, long stream, int nblocks, int drain, int acq,
-                                             int pub, long gate, long gate_ctr,
-                                             long tail_ctr, int tail_nbt, int chain, int sp) {
+                                             int rank, int64_t stream, int nblocks, int drain, int acq,
+                                             int pub, int64_t gate, int64_t gate_ctr,
+                                             int64_t tail_ctr, int tail_nbt, int chain, int sp) {
     constexpr int WS = 4, NPEERS = WS - 1;
-    const long ps[NPEERS] = { peer_scratch0, peer_scratch1, peer_scratch2 };
-    const long pf[NPEERS] = { peer_flags0, peer_flags1, peer_flags2 };
+    const int64_t ps[NPEERS] = { peer_scratch0, peer_scratch1, peer_scratch2 };
+    const int64_t pf[NPEERS] = { peer_flags0, peer_flags1, peer_flags2 };
     if (!x || !w || !q || !s) return -1;
     if (!my_scratch || !my_flags || !seq_ctrs) return -1;
     if (gate && !gate_ctr) return -1;   /* the release counts blocks in the instance's counter */
@@ -1096,7 +1100,7 @@ extern "C" int r4d_ar_rmsnorm_quant_i8_4rank(long peer_scratch0, long peer_scrat
     if (n % 16) return -3;
     if ((wp || sc) && !res) return -5;
     if ((size_t)n * sizeof(uint16_t) > 60 * 1024) return -6;
-    if ((long)M * n / 8 > slot_stride16) return -7;   /* the message inside one source slot */
+    if ((int64_t)M * n / 8 > slot_stride16) return -7;   /* the message inside one source slot */
     if (!r_ld) r_ld = n;
     if (!y_ld) y_ld = n;
 
@@ -1111,11 +1115,11 @@ extern "C" int r4d_ar_rmsnorm_quant_i8_4rank(long peer_scratch0, long peer_scrat
     if (nb > M) nb = M;                          /* a block owns whole rows */
     if (nb > R4D_AR_WIDE_MAX_BLOCKS) nb = R4D_AR_WIDE_MAX_BLOCKS;
     try {
-        const long slot_bytes = 2L * WS * slot_stride16 * 16;
-        const long flag_bytes = (long)nb * WS * (long)sizeof(unsigned int);
+        const int64_t slot_bytes = 2L * WS * slot_stride16 * 16;
+        const int64_t flag_bytes = (int64_t)nb * WS * (int64_t)sizeof(unsigned int);
         r4d_ar_check_extent(my_scratch, slot_bytes, "ar_rmsnorm_quant_i8", "my_scratch");
         r4d_ar_check_extent(my_flags, flag_bytes, "ar_rmsnorm_quant_i8", "my_flags");
-        r4d_ar_check_extent(seq_ctrs, 2L * R4D_AR_WIDE_MAX_BLOCKS * (long)sizeof(unsigned int),
+        r4d_ar_check_extent(seq_ctrs, 2L * R4D_AR_WIDE_MAX_BLOCKS * (int64_t)sizeof(unsigned int),
                             "ar_rmsnorm_quant_i8", "seq_ctrs");
         for (int i = 0; i < NPEERS; ++i) {
             r4d_ar_check_extent(ps[i], slot_bytes, "ar_rmsnorm_quant_i8", "peer scratch");
@@ -1138,11 +1142,11 @@ extern "C" int r4d_ar_rmsnorm_quant_i8_4rank(long peer_scratch0, long peer_scrat
         const int ep = thr == 1024 ? (n <= 4096 ? 4 : n <= 6144 ? 6 : n <= 8192 ? 8 : 0)
                      : thr == 512  ? (n <= 4096 ? 8 : n <= 6144 ? 12 : n <= 8192 ? 16 : 0) : 0;
         const int nbs = (M + WS - 1) / WS;
-        const long need = (long)nbs * (n / 8) + (long)nbs * (n / 16 + 1 + (sp == 2 ? n / 8 : 0));
+        const int64_t need = (int64_t)nbs * (n / 8) + (int64_t)nbs * (n / 16 + 1 + (sp == 2 ? n / 8 : 0));
         if (ep > 0 && nbs <= R4D_AR_WIDE_MAX_BLOCKS && need <= slot_stride16 &&
             (sp != 2 || r_ld % 8 == 0)) {
             try {
-                const long fb = (long)nbs * WS * (long)sizeof(unsigned int);
+                const int64_t fb = (int64_t)nbs * WS * (int64_t)sizeof(unsigned int);
                 r4d_ar_check_extent(my_flags, fb, "ar_rmsnorm_quant_i8", "my_flags");
                 for (int i = 0; i < NPEERS; ++i)
                     r4d_ar_check_extent(pf[i], fb, "ar_rmsnorm_quant_i8", "peer flags");
@@ -1178,12 +1182,12 @@ extern "C" int r4d_ar_rmsnorm_quant_i8_4rank(long peer_scratch0, long peer_scrat
     if (tail_nbt > 0 && tail_ctr && thr == 1024 && ept > 0 && M <= R4D_ARQ8_TAIL_MAX_ROWS &&
         tail_nbt <= R4D_AR_WIDE_MAX_BLOCKS) {
         try {
-            r4d_ar_check_extent(my_flags, (long)tail_nbt * WS * (long)sizeof(unsigned int),
+            r4d_ar_check_extent(my_flags, (int64_t)tail_nbt * WS * (int64_t)sizeof(unsigned int),
                                 "ar_rmsnorm_quant_i8", "my_flags");
-            r4d_ar_check_extent(tail_ctr, 2L * (long)sizeof(unsigned int), "ar_rmsnorm_quant_i8",
+            r4d_ar_check_extent(tail_ctr, 2L * (int64_t)sizeof(unsigned int), "ar_rmsnorm_quant_i8",
                                 "tail counters");
             for (int i = 0; i < NPEERS; ++i)
-                r4d_ar_check_extent(pf[i], (long)tail_nbt * WS * (long)sizeof(unsigned int),
+                r4d_ar_check_extent(pf[i], (int64_t)tail_nbt * WS * (int64_t)sizeof(unsigned int),
                                     "ar_rmsnorm_quant_i8", "peer flags");
         } catch (...) {
             return -8;

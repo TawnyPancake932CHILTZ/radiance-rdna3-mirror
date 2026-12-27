@@ -109,6 +109,13 @@ function(rad_add_plugin name kind)
   endif()
   add_library(${name} MODULE ${srcs})
   target_link_libraries(${name} PRIVATE radiance::abi ${P_LIBS})
+  if(WIN32)
+    if(TARGET rad_core AND kind STREQUAL "architectures")
+      target_link_libraries(${name} PRIVATE rad_core)
+    endif()
+    set_target_properties(${name} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON
+      RUNTIME_OUTPUT_DIRECTORY ${RAD_PLUGIN_OUT}/${kind})
+  endif()
   target_include_directories(${name} PRIVATE ${P_INCLUDES})
   # The build tree is a working $RADIANCE_HOME. Create the kind directory at configure time: the
   # engine scans it at startup, and a missing one fails the scan rather than the lookup.
@@ -132,7 +139,7 @@ function(rad_add_plugin name kind)
     else()
       set(_rad_dest "${CMAKE_INSTALL_DATADIR}/radiance/${kind}")
     endif()
-    install(TARGETS ${name} LIBRARY DESTINATION "${_rad_dest}")
+    install(TARGETS ${name} LIBRARY DESTINATION "${_rad_dest}" RUNTIME DESTINATION "${_rad_dest}")
   endif()
 endfunction()
 

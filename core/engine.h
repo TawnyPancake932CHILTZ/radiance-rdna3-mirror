@@ -31,6 +31,7 @@
 #include "sched/scheduler.h"
 #include "sample/vocab_view.h"
 #include "runtime/rank_barrier.h"
+#include "runtime/step_observer.h"
 #include "text/tokenizer.h"
 #include "format/radfile.h"
 #include "format/table_copy.h"
@@ -58,6 +59,7 @@ class StallWatch;
 namespace gen { class Driver; class AudioDriver; class VideoDriver; class ShapeDriver; struct IPassDriver; }
 namespace server { class Sink; class Front; class Server; }
 struct TierPump;
+struct VisionPipeline;
 struct TierJob;
 struct StepSlot;
 class ExpertStats;   /* place/xstats.h */
@@ -68,7 +70,7 @@ struct WeightFootprint;   /* place/planner.h */
 
 class Engine {
 public:
-    explicit Engine(Config cfg);
+    explicit Engine(Config cfg, std::unique_ptr<StepObserver> observer = nullptr);
     ~Engine();
 
     /* Steps 1..6. Returns negative after printing what failed and why; missing kernels are
@@ -81,6 +83,7 @@ public:
      * server listens, or the KL mode starts scoring, so the stretch from start() to there
      * reports where it waits like start() itself. */
     int serve(std::unique_ptr<StallWatch> watch);
+    int serve();
 
     /* Serve behind `front` (server/front.h) instead of listening: serve() attaches this model's
      * server under its name and `aliases` once it is ready, and returns after the front stops or
@@ -226,7 +229,7 @@ private:
      * space, so there is no IPC or serialisation and the step batch is shared by pointer rather
      * than broadcast (spec §1). */
     struct Rank;
-    std::vector<std::unique_ptr<Rank>> ranks_;
+    std::vector<std::shared_ptr<Rank>> ranks_;
     /* Per rank and KV group, that rank's stream view or null; the batch builder takes these, since it
      * cannot reach each rank's manager. */
     std::vector<std::vector<const RadKVStream*>> rank_stream_views_;
@@ -244,6 +247,8 @@ private:
     std::vector<std::thread>           rank_threads_;
 
     Config cfg_;
+    std::unique_ptr<StepObserver> observer_;
+    int64_t observer_pool_tokens_ = 0;
     /* The VRAM split each rank actually takes, filled by Engine::plan. Equal to cfg_ on every
      * rank whose cache costs as much per token as the dearest rank's. A cheaper rank (an
      * attention-zero rank) gets a KV pool sized for the common token count and the difference in
@@ -729,6 +734,9 @@ private:
     /* Encoder driver (spec §11, core/engine_mm.cpp): encodes every media item the scheduler waits
      * on, in passes of whole segments, and reads it back into the item. Runs between steps, never
      * inside one. */
+    std::shared_ptr<VisionPipeline> vision_;
+    int run_cpu_encodes(std::vector<std::shared_ptr<mm::Item>> items);
+    void stop_vision();
     int  run_encodes();
     int32_t enc_step_ = 0;
     void drain_completed();

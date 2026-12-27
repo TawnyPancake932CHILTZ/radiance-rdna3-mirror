@@ -11,7 +11,14 @@
 #include <cstring>
 #include <ctime>
 #include <set>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#include <io.h>
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 
 namespace rad {
 
@@ -346,23 +353,38 @@ std::string xs_json(const XsSnapshot& s) {
 }
 
 int xs_write_atomic(const std::string& path, const std::string& text) {
-    const std::string tmp = path + ".tmp." + std::to_string((long long)getpid());
+    const std::string tmp = path + ".tmp." + std::to_string(
+#ifdef _WIN32
+        _getpid()
+#else
+        getpid()
+#endif
+    );
     FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) {
         RAD_WARN("--expert-stats: cannot write %s: %s", tmp.c_str(), std::strerror(errno));
         return RAD_E_IO;
     }
     const bool wrote = std::fwrite(text.data(), 1, text.size(), f) == text.size() &&
-                       std::fflush(f) == 0 && fsync(fileno(f)) == 0;
+                       std::fflush(f) == 0 &&
+#ifdef _WIN32
+                       _commit(_fileno(f)) == 0;
+#else
+                       fsync(fileno(f)) == 0;
+#endif
     const int err = errno;
     if (std::fclose(f) != 0 || !wrote) {
         RAD_WARN("--expert-stats: writing %s failed: %s", tmp.c_str(), std::strerror(wrote ? errno : err));
-        ::unlink(tmp.c_str());
+        std::remove(tmp.c_str());
         return RAD_E_IO;
     }
+    #ifdef _WIN32
+    if (!MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+#else
     if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+#endif
         RAD_WARN("--expert-stats: %s -> %s: %s", tmp.c_str(), path.c_str(), std::strerror(errno));
-        ::unlink(tmp.c_str());
+        std::remove(tmp.c_str());
         return RAD_E_IO;
     }
     return RAD_OK;

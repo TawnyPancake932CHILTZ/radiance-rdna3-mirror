@@ -2,8 +2,9 @@
 #
 # This build is what makes runtime dispatch safe:
 #
-#   The kernels are compiled four times, once per ISA level, into OBJECT libraries with different
-#   -m flags and AVX_LEVEL=0..3. avx_vec.h wraps each level in its own inline namespace; without
+#   By default the kernels are compiled four times, once per ISA level, into OBJECT libraries.
+#   RAD_AVX_LEVELS may select a subset, using the same -m flags and AVX_LEVEL=0..3. avx_vec.h wraps
+#   each level in its own inline namespace; without
 #   that the linker would keep one definition (e.g. of avx::row_to_f32) for all four tables, and
 #   the scalar path could execute AVX-512 and fault.
 #
@@ -79,8 +80,28 @@ set(AVX_FLAGS_2 -mavx2 -mfma -mf16c)
 set(AVX_FLAGS_3 -mavx512f -mavx512bw -mavx512dq -mavx512vl -mavx2 -mfma -mf16c)
 
 find_package(OpenMP QUIET)
+if(WIN32 AND OpenMP_CXX_FLAGS MATCHES "fopenmp=libomp|openmp:llvm")
+  # MSVC's omp.h selects the LLVM ABI when this macro is present.
+  add_compile_definitions(_OPENMP_LLVM_RUNTIME)
+endif()
 
-foreach(lvl RANGE 0 3)
+set(RAD_AVX_LEVELS "0;1;2;3" CACHE STRING "Compiled libavx ISA levels (0 scalar, 1 AVX, 2 AVX2, 3 AVX512)")
+if(NOT RAD_AVX_LEVELS)
+  message(FATAL_ERROR "RAD_AVX_LEVELS must contain at least one ISA level")
+endif()
+set(_avx_levels ${RAD_AVX_LEVELS})
+set(_avx_level_mask 0)
+foreach(lvl IN LISTS _avx_levels)
+  if(NOT lvl MATCHES "^[0-3]$")
+    message(FATAL_ERROR "Invalid RAD_AVX_LEVELS entry '${lvl}'; expected 0, 1, 2 or 3")
+  endif()
+  math(EXPR _avx_level_mask "${_avx_level_mask} | (1 << ${lvl})")
+endforeach()
+list(REMOVE_DUPLICATES _avx_levels)
+list(SORT _avx_levels COMPARE NATURAL)
+message(STATUS "libavx: compiled ISA levels ${_avx_levels}")
+
+foreach(lvl IN LISTS _avx_levels)
   add_library(avx_lvl${lvl} OBJECT ${AVX_KERNEL_SRC})
   target_compile_definitions(avx_lvl${lvl} PRIVATE AVX_LEVEL=${lvl})
   target_link_libraries(avx_lvl${lvl} PRIVATE radiance::abi)
@@ -105,8 +126,9 @@ endforeach()
 set(AVX_BASELINE_SRC avx_dispatch.cpp avx_registry.cpp avx_ngram.cpp)
 
 rad_add_plugin(libavx kernels SOURCES ${AVX_BASELINE_SRC} INCLUDES ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(libavx PRIVATE RAD_AVX_LEVEL_MASK=${_avx_level_mask})
 
-foreach(lvl RANGE 0 3)
+foreach(lvl IN LISTS _avx_levels)
   target_link_libraries(libavx PRIVATE avx_lvl${lvl})
 endforeach()
 find_package(Threads REQUIRED)

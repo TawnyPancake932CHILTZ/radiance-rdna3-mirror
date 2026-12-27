@@ -250,8 +250,8 @@ __global__ __launch_bounds__(1024) void r4d_gemm_w5a16_nt_m64_kernel(
   }
 }
 
-void r4d_gemm_w5a16_nt_m64(long a, long wq, long whi, long wsz, long c, int M, int K, int N,
-                           int WV, int SK, int MB, int NPW, int NT, long stream, int lda, int ldc,
+void r4d_gemm_w5a16_nt_m64(int64_t a, int64_t wq, int64_t whi, int64_t wsz, int64_t c, int M, int K, int N,
+                           int WV, int SK, int MB, int NPW, int NT, int64_t stream, int lda, int ldc,
                            bool hi5, bool bf) {
   if (!lda) lda = K;
   if (!ldc) ldc = N;
@@ -349,7 +349,7 @@ static int w5_dispatch(const RadArgs* a, RadStream s, bool hi5) {
                     hi5 ? r4d_addr(g.b) + Ntot * K / 2 + n0 * K / 8 : 0L,    /* the fifth-bit plane */
                     r4d_addr(g.bscale) + (n0 / 16) * nsz * 16 * 4,
                     r4d_addr(g.y) + (m0 * Ntot + n0) * 2,
-                    (int)mm, (int)K, (int)np, c.wv, c.sk, c.mb, c.npw, c.nt, (long)(uintptr_t)s,
+                    (int)mm, (int)K, (int)np, c.wv, c.sk, c.mb, c.npw, c.nt, (int64_t)(uintptr_t)s,
                     (int)lda, (int)Ntot, hi5, bf));
         }
     }

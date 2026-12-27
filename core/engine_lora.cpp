@@ -19,7 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <dirent.h>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <sys/stat.h>
@@ -72,8 +72,8 @@ bool valid_name(const std::string& n) {
 }
 
 bool is_file(const std::string& p) {
-    struct stat sb{};
-    return stat(p.c_str(), &sb) == 0 && S_ISREG(sb.st_mode);
+    std::error_code ec;
+    return std::filesystem::is_regular_file(p, ec);
 }
 
 /* The combination's slot name: the adapters sorted by name, each at its strength. */
@@ -426,22 +426,25 @@ std::vector<std::string> Engine::gen_lora_names() const {
         std::vector<std::string> dirs{ "" };
         for (size_t i = 0; i < dirs.size(); ++i) {
             const std::string rel = dirs[i];
-            DIR* d = opendir((cfg_.lora.dir + "/" + rel).c_str());
-            if (!d) continue;
-            while (dirent* e = readdir(d)) {
-                const std::string fn = e->d_name;
-                if (fn.empty() || fn[0] == '.') continue;
+            std::error_code ec;
+            std::filesystem::directory_iterator it(cfg_.lora.dir + "/" + rel, ec), end;
+            for (; !ec && it != end; it.increment(ec)) {
+                const std::string fn = it->path().filename().string();
+                if (fn.empty() || fn.front() == '.') continue;
                 const std::string p = rel + fn;
-                struct stat sb{};
-                if (stat((cfg_.lora.dir + "/" + p).c_str(), &sb) != 0) continue;
-                if (S_ISDIR(sb.st_mode)) { if (rel.empty()) dirs.push_back(p + "/"); continue; }
+                std::error_code status_error;
+                const auto status = it->status(status_error);
+                if (status_error) continue;
+                if (std::filesystem::is_directory(status)) {
+                    if (rel.empty()) dirs.push_back(p + "/");
+                    continue;
+                }
                 const size_t k = fn.size();
                 if (k > 12 && fn.compare(k - 12, 12, ".safetensors") == 0) {
                     const std::string stem = p.substr(0, p.size() - 12);
                     if (valid_name(stem)) n.insert(stem);
                 }
             }
-            closedir(d);
         }
     }
     return std::vector<std::string>(n.begin(), n.end());

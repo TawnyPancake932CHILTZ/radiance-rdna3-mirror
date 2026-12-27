@@ -13,6 +13,7 @@
  */
 #pragma once
 #include "rad_internal.h"
+#include "../platform/file.h"
 
 #include <string>
 #include <string_view>
@@ -107,6 +108,7 @@ public:
     const void* tensor_data(const GgufTensor& t) const;
 
 private:
+    platform::FileView view_;
     std::string path_;
     const uint8_t* base_ = nullptr;
     uint64_t  file_bytes_ = 0;

@@ -679,7 +679,7 @@ struct Case {
  */
 static void check_lanes() {
     std::printf("== lane helpers\n");
-    auto run = (int (*)(long, long))dlsym(g_h, "r3d_lanes_check");
+    auto run = (int (*)(int64_t, int64_t))dlsym(g_h, "r3d_lanes_check");
     if (!run) { skip("r3d_lanes_check is not in this plugin"); return; }
 #ifndef RAD_HAVE_HIP
     skip("built without HIP: the lane helpers are not checked");
@@ -710,7 +710,7 @@ static void check_lanes() {
     if (hipMalloc(&d, bytes) != hipSuccess) { skip("no device for the lane helpers"); return; }
     if (hipMemset(d, 0, bytes) != hipSuccess) { fail("could not clear the lane helper's plane");
                                                 (void)hipFree(d); return; }
-    if (run((long)(uintptr_t)d, 0) != 0) {
+    if (run((int64_t)(uintptr_t)d, 0) != 0) {
         fail("r3d_lanes_check refused to launch");
         (void)hipFree(d);
         return;

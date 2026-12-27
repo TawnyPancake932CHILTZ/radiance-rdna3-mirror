@@ -16,6 +16,7 @@
 #include "../rad_internal.h"
 
 #include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -27,8 +28,16 @@
 #include <unordered_map>
 #include <vector>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <malloc.h>
+#include <map>
+#else
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 namespace rad {
 namespace {
@@ -304,9 +313,14 @@ int host_count() {
 thread_local int t_device = 0;
 
 int64_t physical_ram() {
+#ifdef _WIN32
+    MEMORYSTATUSEX m{}; m.dwLength = sizeof m;
+    return GlobalMemoryStatusEx(&m) ? static_cast<int64_t>(m.ullTotalPhys) : 8ll << 30;
+#else
     long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
     if (pages <= 0 || page <= 0) return 8ll << 30;
     return (int64_t)pages * (int64_t)page;
+#endif
 }
 
 /* The fake per-device VRAM budget. Read on every call so a test can change it. Default: half of
@@ -407,7 +421,12 @@ void* h_alloc(int64_t bytes, int kind) {
     /* All kinds are the same memory here, but the kind is recorded so mismatched frees are
      * caught. The size is rounded up to whole pages so DirectFile can read an aligned superset
      * into it without overrunning. */
+#ifdef _WIN32
+    p = _aligned_malloc(static_cast<size_t>(align_up(bytes, kAlign)), kAlign);
+    if (!p) {
+#else
     if (posix_memalign(&p, (size_t)kAlign, (size_t)align_up(bytes, kAlign)) != 0 || !p) {
+#endif
         device_set_error("rad_dev_alloc(%lld, kind=%d): out of host memory",
                          (long long)bytes, kind);
         return nullptr;
@@ -430,7 +449,11 @@ void h_free(void* p, int kind) {
     if (r.kind != kind)
         RAD_WARN("rad_dev_free(%p): freed as kind %d, allocated as kind %d", p, kind, r.kind);
     if (r.kind == RAD_MEM_DEVICE) g_used[r.device].fetch_sub(r.bytes, std::memory_order_relaxed);
+#ifdef _WIN32
+    _aligned_free(p);
+#else
     std::free(p);
+#endif
 }
 
 /* Host and device views are the same pointer (spec §5.1 zero-copy is trivial here). Null for a
@@ -764,7 +787,7 @@ int64_t h_vmem_granularity(void) { return kVmemGranule; }
 /* Each reservation's card, recorded at reserve: the thread that later commits into a pool, or
  * releases it at teardown, may have selected another card, and the pages count against the card
  * the range was reserved for (as the AQL backend's VRes does). Keyed by base. */
-struct VRange { char* end; int device; };
+struct VRange { char* end; int device; void* raw = nullptr; };
 std::mutex                   g_vres_mu;
 std::map<const char*, VRange> g_vres;
 
@@ -776,6 +799,82 @@ int vmem_device_of(const void* addr) {
     return (const char*)addr < it->second.end ? it->second.device : t_device;
 }
 
+/* Ranges backed as host memory (h_vmem_commit_host): not counted as the device's. */
+std::mutex             g_hostkind_mu;
+std::set<const char*>  g_hostkind;
+
+bool take_hostkind(const void* addr) {
+    std::lock_guard<std::mutex> lk(g_hostkind_mu);
+    return g_hostkind.erase((const char*)addr) > 0;
+}
+
+#ifdef _WIN32
+// Windows releases an entire reservation, unlike POSIX's splittable munmap.
+// Keep the raw reservation so alignment never opens a release/re-reserve race.
+void* h_vmem_reserve(int64_t bytes, int64_t align) {
+    if (bytes <= 0) return nullptr;
+    align = std::max(align, kVmemGranule);
+    if (bytes > INT64_MAX - align) return nullptr;
+    void* raw = VirtualAlloc(nullptr, static_cast<size_t>(bytes+align), MEM_RESERVE, PAGE_NOACCESS);
+    if (!raw) return nullptr;
+    auto* aligned = reinterpret_cast<void*>(align_up(reinterpret_cast<intptr_t>(raw), align));
+    try {
+        std::lock_guard<std::mutex> lock(g_vres_mu);
+        g_vres.emplace(static_cast<char*>(aligned), VRange{static_cast<char*>(aligned) + bytes, t_device, raw});
+    } catch (...) { VirtualFree(raw,0,MEM_RELEASE); return nullptr; }
+    return aligned;
+}
+void h_vmem_release(void* base, int64_t bytes) {
+    if (!base || bytes <= 0) return;
+    std::lock_guard<std::mutex> lock(g_vres_mu);
+    auto it = g_vres.find(static_cast<const char*>(base));
+    if (it == g_vres.end()) return;
+    if (VirtualFree(it->second.raw,0,MEM_RELEASE)) g_vres.erase(it);
+    else device_set_error("VirtualFree(MEM_RELEASE) failed: %lu", GetLastError());
+}
+int h_vmem_commit(void* addr, int64_t bytes) {
+    if (!addr || bytes <= 0) return RAD_E_INVAL;
+    if (VirtualAlloc(addr, static_cast<size_t>(bytes), MEM_COMMIT, PAGE_READWRITE) != addr) return RAD_E_NOMEM;
+    g_used[vmem_device_of(addr)].fetch_add(bytes, std::memory_order_relaxed);
+    return RAD_OK;
+}
+int h_vmem_decommit(void* addr, int64_t bytes) {
+    if (!addr || bytes <= 0) return RAD_E_INVAL;
+    if (!VirtualFree(addr, static_cast<size_t>(bytes), MEM_DECOMMIT)) return RAD_E_INVAL;
+    if (!take_hostkind(addr)) g_used[vmem_device_of(addr)].fetch_sub(bytes, std::memory_order_relaxed);
+    return RAD_OK;
+}
+int h_vmem_commit_units(void* addr, int64_t bytes, int64_t unit) {
+    if (unit <= 0 || bytes % unit) return RAD_E_INVAL;
+    return h_vmem_commit(addr, bytes);
+}
+int h_vmem_commit_host(void* addr, int64_t bytes) {
+    if (!addr || bytes <= 0) return RAD_E_INVAL;
+    if (VirtualAlloc(addr, (size_t)bytes, MEM_COMMIT, PAGE_READWRITE) != addr) return RAD_E_NOMEM;
+    std::lock_guard<std::mutex> lk(g_hostkind_mu);
+    g_hostkind.insert((const char*)addr);
+    return RAD_OK;
+}
+// The host backend owns ordinary RAM on both sides. Exchange bytes and their kind;
+// Windows cannot remap a subrange of VirtualAlloc reservations as Linux mremap does.
+int h_vmem_swap(void* a, void* b, int64_t bytes) {
+    if (!a || !b || bytes <= 0) return RAD_E_INVAL;
+    if (a == b) return RAD_OK;
+    const auto x = (uintptr_t)a, y = (uintptr_t)b;
+    if ((x > y ? x-y : y-x) < (uint64_t)bytes) return RAD_E_INVAL;
+    std::swap_ranges((uint8_t*)a, (uint8_t*)a + bytes, (uint8_t*)b);
+    std::lock_guard<std::mutex> lk(g_hostkind_mu);
+    const bool ha=g_hostkind.erase((const char*)a)>0, hb=g_hostkind.erase((const char*)b)>0;
+    if (hb) g_hostkind.insert((const char*)a);
+    if (ha) g_hostkind.insert((const char*)b);
+    return RAD_OK;
+}
+int h_vmem_protect(void* addr, int64_t bytes) {
+    if (!addr || bytes <= 0) return RAD_E_INVAL;
+    DWORD old{};
+    return VirtualProtect(addr, static_cast<size_t>(bytes), PAGE_READWRITE, &old) ? RAD_OK : RAD_E_INVAL;
+}
+#else
 void* h_vmem_reserve(int64_t bytes, int64_t align) {
     if (bytes <= 0) return nullptr;
     if (align < kVmemGranule) align = kVmemGranule;
@@ -827,14 +926,6 @@ int h_vmem_commit_units(void* addr, int64_t bytes, int64_t unit) {
     return h_vmem_commit(addr, bytes);
 }
 
-/* Ranges backed as host memory (h_vmem_commit_host): not counted as the device's. */
-std::mutex             g_hostkind_mu;
-std::set<const char*>  g_hostkind;
-
-bool take_hostkind(const void* addr) {
-    std::lock_guard<std::mutex> lk(g_hostkind_mu);
-    return g_hostkind.erase((const char*)addr) > 0;
-}
 
 int h_vmem_decommit(void* addr, int64_t bytes) {
     if (!addr || bytes <= 0) return RAD_E_INVAL;
@@ -894,6 +985,7 @@ int h_vmem_protect(void* addr, int64_t bytes) {
     }
     return RAD_OK;
 }
+#endif
 
 int h_vram_used(int device, int64_t* out) {
     if (!out || device < 0 || device >= host_count()) return RAD_E_INVAL;

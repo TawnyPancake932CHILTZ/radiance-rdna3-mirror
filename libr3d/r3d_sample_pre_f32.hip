@@ -567,9 +567,9 @@ static inline int logits_rows(const RadArgs* a, const RadTensor* lg, long long* 
  * 0, -1 null, -2 bad extent, -3 pitch, -4 the HIP launch failed. No allocation, no synchronisation.
  */
 
-extern "C" int r3d_sample_logprobs(long lg, long params, long stats, int M, int n_vocab, int k,
+extern "C" int r3d_sample_logprobs(int64_t lg, int64_t params, int64_t stats, int M, int n_vocab, int k,
                                   long long lg_ld, long long stats_ld, int vocab_off,
-                                  long stream) {
+                                  int64_t stream) {
     if (!lg || !stats) return -1;
     if (M <= 0 || n_vocab <= 0 || k <= 0) return -2;
     if (k > kKMax) return -2;
@@ -584,9 +584,9 @@ extern "C" int r3d_sample_logprobs(long lg, long params, long stats, int M, int 
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_sample_penalties(long lg, long params, long hist, int M, int n_vocab,
+extern "C" int r3d_sample_penalties(int64_t lg, int64_t params, int64_t hist, int M, int n_vocab,
                                    long long lg_ld, long long hist_ld, int vocab_off,
-                                   long stream) {
+                                   int64_t stream) {
     if (!lg || !params || !hist) return -1;
     if (M <= 0 || n_vocab <= 0) return -2;
     if (!lg_ld) lg_ld = n_vocab;
@@ -599,8 +599,8 @@ extern "C" int r3d_sample_penalties(long lg, long params, long hist, int M, int 
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_sample_dry(long lg, long params, long hist, long breakers, int M, int n_vocab,
-                             long long lg_ld, long long hist_ld, int vocab_off, long stream) {
+extern "C" int r3d_sample_dry(int64_t lg, int64_t params, int64_t hist, int64_t breakers, int M, int n_vocab,
+                             long long lg_ld, long long hist_ld, int vocab_off, int64_t stream) {
     if (!lg || !params || !hist) return -1;
     if (M <= 0 || n_vocab <= 0) return -2;
     if (!lg_ld) lg_ld = n_vocab;
@@ -614,9 +614,9 @@ extern "C" int r3d_sample_dry(long lg, long params, long hist, long breakers, in
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_sample_ngram_ban(long lg, long params, long hist, long ngram, long whitelist,
+extern "C" int r3d_sample_ngram_ban(int64_t lg, int64_t params, int64_t hist, int64_t ngram, int64_t whitelist,
                                    int M, int n_vocab, long long lg_ld, long long hist_ld,
-                                   int vocab_off, long stream) {
+                                   int vocab_off, int64_t stream) {
     if (!lg || !params || !hist || !ngram) return -1;
     if (M <= 0 || n_vocab <= 0) return -2;
     if (!lg_ld) lg_ld = n_vocab;
@@ -631,8 +631,8 @@ extern "C" int r3d_sample_ngram_ban(long lg, long params, long hist, long ngram,
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_sample_mask(long lg, long params, long bitmask, int M, int n_vocab,
-                              long long lg_ld, int mask_rows, long stream) {
+extern "C" int r3d_sample_mask(int64_t lg, int64_t params, int64_t bitmask, int M, int n_vocab,
+                              long long lg_ld, int mask_rows, int64_t stream) {
     if (!lg || !params || !bitmask) return -1;
     if (M <= 0 || n_vocab <= 0) return -2;
     if (!lg_ld) lg_ld = n_vocab;
@@ -676,7 +676,7 @@ extern "C" int r3d_rad_sample_logprobs(const RadArgs* a, RadStream stream) {
     if (srows < rows) return R3D_NO(RAD_E_SHAPE);
     return r3d_launch_status(r3d_sample_logprobs(
         r3d_addr(lg), r3d_addr(pr), r3d_addr(st), (int)rows, (int)n_vocab, (int)k, lg_ld, st_ld,
-        (int)r3d_geti_or(a, "vocab_off", 0), (long)(uintptr_t)stream));
+        (int)r3d_geti_or(a, "vocab_off", 0), (int64_t)(uintptr_t)stream));
 }
 
 extern "C" int r3d_rad_sample_penalties(const RadArgs* a, RadStream stream) {
@@ -691,7 +691,7 @@ extern "C" int r3d_rad_sample_penalties(const RadArgs* a, RadStream stream) {
     R3D_NEED(hist_ok(hi, rows, &hmax));
     return r3d_launch_status(r3d_sample_penalties(
         r3d_addr(lg), r3d_addr(pr), r3d_addr(hi), (int)rows, (int)n_vocab, lg_ld, hmax,
-        (int)r3d_geti_or(a, "vocab_off", 0), (long)(uintptr_t)stream));
+        (int)r3d_geti_or(a, "vocab_off", 0), (int64_t)(uintptr_t)stream));
 }
 
 extern "C" int r3d_rad_sample_dry(const RadArgs* a, RadStream stream) {
@@ -715,7 +715,7 @@ extern "C" int r3d_rad_sample_dry(const RadArgs* a, RadStream stream) {
     }
     return r3d_launch_status(r3d_sample_dry(
         r3d_addr(lg), r3d_addr(pr), r3d_addr(hi), baddr, (int)rows, (int)n_vocab, lg_ld, hmax,
-        (int)r3d_geti_or(a, "vocab_off", 0), (long)(uintptr_t)stream));
+        (int)r3d_geti_or(a, "vocab_off", 0), (int64_t)(uintptr_t)stream));
 }
 
 extern "C" int r3d_rad_sample_ngram_ban(const RadArgs* a, RadStream stream) {
@@ -743,7 +743,7 @@ extern "C" int r3d_rad_sample_ngram_ban(const RadArgs* a, RadStream stream) {
     }
     return r3d_launch_status(r3d_sample_ngram_ban(
         r3d_addr(lg), r3d_addr(pr), r3d_addr(hi), r3d_addr(ng), waddr, (int)rows, (int)n_vocab,
-        lg_ld, hmax, (int)r3d_geti_or(a, "vocab_off", 0), (long)(uintptr_t)stream));
+        lg_ld, hmax, (int)r3d_geti_or(a, "vocab_off", 0), (int64_t)(uintptr_t)stream));
 }
 
 extern "C" int r3d_rad_sample_mask(const RadArgs* a, RadStream stream) {
@@ -763,7 +763,7 @@ extern "C" int r3d_rad_sample_mask(const RadArgs* a, RadStream stream) {
     const long long mask_rows = r3d_numel(bm) / words;
     return r3d_launch_status(r3d_sample_mask(r3d_addr(lg), r3d_addr(pr), r3d_addr(bm), (int)rows,
                                             (int)n_vocab, lg_ld, (int)mask_rows,
-                                            (long)(uintptr_t)stream));
+                                            (int64_t)(uintptr_t)stream));
 }
 
 /* ================================================================== the lane helpers, proved
@@ -843,7 +843,7 @@ __global__ __launch_bounds__(256) void lanes_check_kernel(double* __restrict__ o
 /* Writes four forms x 256 lanes of doubles (8 KiB, caller-owned). 0, -1 null, -4 the launch
  * failed. r3d_selftest.cpp resolves this by name and compares every lane against a host emulation
  * of the same five rounds. */
-extern "C" int r3d_lanes_check(long out, long stream) {
+extern "C" int r3d_lanes_check(int64_t out, int64_t stream) {
     if (!out) return -1;
     R3D_KLAUNCH(R3D_KNAME(lanes_check_kernel), dim3(1), dim3(256),
                 (hipStream_t)(uintptr_t)stream, (double*)(uintptr_t)out);

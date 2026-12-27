@@ -19,9 +19,14 @@
 #include <map>
 #include <set>
 #include <sstream>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#endif
 
 namespace rad {
 namespace diag {
@@ -389,8 +394,14 @@ void read_host(const std::string& root, HostFacts* h) {
 Facts collect(const std::string& root, const std::vector<std::string>* managed) {
     Facts f;
     if (root.empty()) {
+#ifdef _WIN32
+        SYSTEM_INFO info{};
+        GetSystemInfo(&info);
+        f.host.page_size = info.dwPageSize;
+#else
         const long ps = sysconf(_SC_PAGE_SIZE);
         if (ps > 0) f.host.page_size = ps;
+#endif
     }
     read_host(root, &f.host);
     /* Every display-class device, used by the engine or not (an iGPU, an excluded card). */
@@ -424,6 +435,7 @@ Facts collect(const std::string& root, const std::vector<std::string>* managed) 
 }
 
 void probe_process(HostFacts* h) {
+#ifndef _WIN32
     struct rlimit rl{};
     if (getrlimit(RLIMIT_MEMLOCK, &rl) == 0)
         h->memlock_soft = rl.rlim_cur == RLIM_INFINITY ? -2 : (int64_t)rl.rlim_cur;
@@ -440,6 +452,7 @@ void probe_process(HostFacts* h) {
     } else {
         h->io_uring = fmt("refused (%s)", std::strerror(errno));
     }
+#endif
 #endif
 }
 

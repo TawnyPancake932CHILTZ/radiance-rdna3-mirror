@@ -1047,15 +1047,15 @@ unsigned int* r4d_8a8_split_ctr(RadStream s, const void* out) { return split_ctr
 // ================================================================== the entry points
 
 extern "C" int r4d_gemm_fp8a8_block(void)          { return (int)kBlock; }
-static int gemm_fp8a8_nt_m16_emit(long a, long ascale, long wq, long ws, long c,
+static int gemm_fp8a8_nt_m16_emit(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c,
                                   int M, int K, int N, int a_ld, int sa_ld, int w_ld, int sw_ld,
-                                  long scratch, long scratch_bytes, RadStream stream,
+                                  int64_t scratch, int64_t scratch_bytes, RadStream stream,
                                   int i8 = 0, int split_n = 0, bool chain = false,
                                   bool short_unsplit = false);
 
-extern "C" int r4d_gemm_fp8a8_nt_m16(long a, long ascale, long wq, long ws, long c,
+extern "C" int r4d_gemm_fp8a8_nt_m16(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c,
                                      int M, int K, int N, int a_ld, int sa_ld, int w_ld, int sw_ld,
-                                     long scratch, long scratch_bytes, long stream) {
+                                     int64_t scratch, int64_t scratch_bytes, int64_t stream) {
     return gemm_fp8a8_nt_m16_emit(a, ascale, wq, ws, c, M, K, N, a_ld, sa_ld, w_ld, sw_ld,
                                   scratch, scratch_bytes, (RadStream)(uintptr_t)stream);
 }
@@ -1090,14 +1090,14 @@ extern "C" void r4d_gemm_fp8a8_pin_nt(int nt) {
 // fixes the order K partials are summed in, so a row slice of a wider linear (N rows of a
 // split_n-row weight) passes the whole width to sum each output as the whole linear does: the
 // slice's outputs are then the linear's to the bit.
-static long m16_scratch(int M, int K, int N, int split_n, bool short_unsplit = false) {
+static int64_t m16_scratch(int M, int K, int N, int split_n, bool short_unsplit = false) {
     if (M <= 0 || K <= 0 || N <= 0 || M > r4d_gemm_fp8a8_nt_m16_max_m()) return 0;
     uint32_t ck = 0;
     const uint32_t k2 = narrow_ksplit((uint32_t)(split_n > 0 ? split_n : N), (uint32_t)K,
                                       (uint32_t)M, &ck, short_unsplit);
-    return k2 > 1 ? (long)k2 * M * N * (long)sizeof(float) : 0;
+    return k2 > 1 ? (int64_t)k2 * M * N * (int64_t)sizeof(float) : 0;
 }
-extern "C" long r4d_gemm_fp8a8_nt_m16_scratch(int M, int K, int N) {
+extern "C" int64_t r4d_gemm_fp8a8_nt_m16_scratch(int M, int K, int N) {
     return m16_scratch(M, K, N, 0);
 }
 
@@ -1112,9 +1112,9 @@ extern "C" long r4d_gemm_fp8a8_nt_m16_scratch(int M, int K, int N) {
 // Returns 0, or a negative code for a shape it does not serve. `scratch` may be 0. `split_n` is
 // r4d_gemm_fp8a8_nt_m16_scratch's. `i8`: 0 the fp8 tile, 1 the int8 tile at a scale per 128 of K,
 // 2 the int8 tile at a scale per 256 (IQ8R, K a multiple of 256).
-static int gemm_fp8a8_nt_m16_emit(long a, long ascale, long wq, long ws, long c,
+static int gemm_fp8a8_nt_m16_emit(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c,
                                   int M, int K, int N, int a_ld, int sa_ld, int w_ld, int sw_ld,
-                                  long scratch, long scratch_bytes, RadStream stream, int i8,
+                                  int64_t scratch, int64_t scratch_bytes, RadStream stream, int i8,
                                   int split_n, bool chain, bool short_unsplit) {
     int emit_rc = RAD_OK;
     if (!a || !ascale || !wq || !ws || !c) return -1;
@@ -1180,7 +1180,7 @@ static int gemm_fp8a8_nt_m16_emit(long a, long ascale, long wq, long ws, long c,
     uint32_t ck = 0;
     uint32_t ksplit = narrow_ksplit((uint32_t)(split_n > 0 ? split_n : N), (uint32_t)K,
                                     (uint32_t)M, &ck, short_unsplit);
-    const long need = ksplit > 1 ? (long)ksplit * M * N * (long)sizeof(float) : 0;
+    const int64_t need = ksplit > 1 ? (int64_t)ksplit * M * N * (int64_t)sizeof(float) : 0;
     if (need && (!scratch || scratch_bytes < need)) { ksplit = 1; ck = 0; }
 
     const dim3 grid(gx, 1, ksplit);
@@ -1277,50 +1277,50 @@ extern "C" int r4d_gemm_fp8a8_gated_nt_m16_max_m(void) { return 64; }
 // (gemm_8a8_prefill_kernel). No split-K: the grid is ceil(M/128) x N/128, hundreds of blocks at any
 // prefill shape.
 template <bool I8, int RB = 0, uint32_t SB = kBlock>
-static int gemm_8a8_tiled(long a, long ascale, long wq, long ws, long c, int M, int K, int N,
-                          int a_ld, int sa_ld, int w_ld, int sw_ld, long stream);
+static int gemm_8a8_tiled(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c, int M, int K, int N,
+                          int a_ld, int sa_ld, int w_ld, int sw_ld, int64_t stream);
 
-extern "C" int r4d_gemm_fp8a8_tiled(long a, long ascale, long wq, long ws, long c,
+extern "C" int r4d_gemm_fp8a8_tiled(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c,
                                     int M, int K, int N, int a_ld, int sa_ld, int w_ld, int sw_ld,
-                                    long stream) {
+                                    int64_t stream) {
     return gemm_8a8_tiled<false>(a, ascale, wq, ws, c, M, K, N, a_ld, sa_ld, w_ld, sw_ld, stream);
 }
 
 // The int8 twins: i8 codes for both operands and a bf16 weight scale per row per 128 K (ws is
 // [N][ceil(K/128)]); otherwise as the fp8 entry points.
-extern "C" int r4d_gemm_i8a8_tiled(long a, long ascale, long wq, long ws, long c,
+extern "C" int r4d_gemm_i8a8_tiled(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c,
                                    int M, int K, int N, int a_ld, int sa_ld, int w_ld, int sw_ld,
-                                   long stream) {
+                                   int64_t stream) {
     return gemm_8a8_tiled<true>(a, ascale, wq, ws, c, M, K, N, a_ld, sa_ld, w_ld, sw_ld, stream);
 }
 
 // The same with the weight's scale one per 8 rows and 128 K (each row of the plane holding its
 // block's value), folded as the fp8 tile folds (gemm_8a8_prefill_kernel's RB).
-extern "C" int r4d_gemm_i8a8_rb8_tiled(long a, long ascale, long wq, long ws, long c,
+extern "C" int r4d_gemm_i8a8_rb8_tiled(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c,
                                        int M, int K, int N, int a_ld, int sa_ld, int w_ld,
-                                       int sw_ld, long stream) {
+                                       int sw_ld, int64_t stream) {
     return gemm_8a8_tiled<true, 8>(a, ascale, wq, ws, c, M, K, N, a_ld, sa_ld, w_ld, sw_ld,
                                    stream);
 }
 
 // The same at a weight scale per 32 rows, a wave's: the fp8 tile's fold.
-extern "C" int r4d_gemm_i8a8_rb32_tiled(long a, long ascale, long wq, long ws, long c,
+extern "C" int r4d_gemm_i8a8_rb32_tiled(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c,
                                         int M, int K, int N, int a_ld, int sa_ld, int w_ld,
-                                        int sw_ld, long stream) {
+                                        int sw_ld, int64_t stream) {
     return gemm_8a8_tiled<true, 32>(a, ascale, wq, ws, c, M, K, N, a_ld, sa_ld, w_ld, sw_ld,
                                     stream);
 }
 
-extern "C" int r4d_gemm_i8a8_nt_m16(long a, long ascale, long wq, long ws, long c,
+extern "C" int r4d_gemm_i8a8_nt_m16(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c,
                                     int M, int K, int N, int a_ld, int sa_ld, int w_ld, int sw_ld,
-                                    long scratch, long scratch_bytes, long stream) {
+                                    int64_t scratch, int64_t scratch_bytes, int64_t stream) {
     return gemm_fp8a8_nt_m16_emit(a, ascale, wq, ws, c, M, K, N, a_ld, sa_ld, w_ld, sw_ld,
                                   scratch, scratch_bytes, (RadStream)(uintptr_t)stream, true);
 }
 
 template <bool I8, int RB, uint32_t SB>
-static int gemm_8a8_tiled(long a, long ascale, long wq, long ws, long c, int M, int K, int N,
-                          int a_ld, int sa_ld, int w_ld, int sw_ld, long stream) {
+static int gemm_8a8_tiled(int64_t a, int64_t ascale, int64_t wq, int64_t ws, int64_t c, int M, int K, int N,
+                          int a_ld, int sa_ld, int w_ld, int sw_ld, int64_t stream) {
     if (!a || !ascale || !wq || !ws || !c) return -1;
     if (M <= 0 || K <= 0 || N <= 0) return -2;
     // Required: the fold assumes whole SB-column scale blocks, and a block's 128 weight rows are
@@ -1373,7 +1373,7 @@ extern "C" int r4d_rad_gemm_i8a8_m16(const RadArgs* a, RadStream stream) {
     const int e = gemm_fp8a8_nt_m16_emit(
         r4d_addr(g.a), r4d_addr(g.ascale), r4d_addr(g.b), r4d_addr(g.bscale), r4d_addr(g.y),
         (int)g.M, (int)g.K, (int)g.N, (int)g.a_ld, (int)g.sa_ld, (int)g.w_ld, (int)g.sw_ld,
-        (long)(uintptr_t)a->scratch, (long)a->scratch_bytes, stream,
+        (int64_t)(uintptr_t)a->scratch, (int64_t)a->scratch_bytes, stream,
         g.group == R4D_I8_GROUP_WIDE ? 2 : 1,
         (int)r4d_geti_or(a, "split_n", 0), r4d_geti_or(a, "chain", 0) != 0);
     return e == 0 ? RAD_OK : RAD_E_SHAPE;
@@ -1388,11 +1388,11 @@ extern "C" int r4d_rad_gemm_i8a8_tiled(const RadArgs* a, RadStream s) {
         ? gemm_8a8_tiled<true, 0, 256u>(
               r4d_addr(g.a), r4d_addr(g.ascale), r4d_addr(g.b), r4d_addr(g.bscale), r4d_addr(g.y),
               (int)g.M, (int)g.K, (int)g.N, (int)g.a_ld, (int)g.sa_ld, (int)g.w_ld, (int)g.sw_ld,
-              (long)(uintptr_t)s)
+              (int64_t)(uintptr_t)s)
         : r4d_gemm_i8a8_tiled(
         r4d_addr(g.a), r4d_addr(g.ascale), r4d_addr(g.b), r4d_addr(g.bscale), r4d_addr(g.y),
         (int)g.M, (int)g.K, (int)g.N, (int)g.a_ld, (int)g.sa_ld, (int)g.w_ld, (int)g.sw_ld,
-        (long)(uintptr_t)s);
+        (int64_t)(uintptr_t)s);
     return e == 0 ? RAD_OK : RAD_E_SHAPE;
 }
 
@@ -1404,7 +1404,7 @@ extern "C" int r4d_rad_gemm_i8a8_rb8_tiled(const RadArgs* a, RadStream s) {
     const int e = r4d_gemm_i8a8_rb8_tiled(
         r4d_addr(g.a), r4d_addr(g.ascale), r4d_addr(g.b), r4d_addr(g.bscale), r4d_addr(g.y),
         (int)g.M, (int)g.K, (int)g.N, (int)g.a_ld, (int)g.sa_ld, (int)g.w_ld, (int)g.sw_ld,
-        (long)(uintptr_t)s);
+        (int64_t)(uintptr_t)s);
     return e == 0 ? RAD_OK : RAD_E_SHAPE;
 }
 
@@ -1416,7 +1416,7 @@ extern "C" int r4d_rad_gemm_i8a8_rb32_tiled(const RadArgs* a, RadStream s) {
     const int e = r4d_gemm_i8a8_rb32_tiled(
         r4d_addr(g.a), r4d_addr(g.ascale), r4d_addr(g.b), r4d_addr(g.bscale), r4d_addr(g.y),
         (int)g.M, (int)g.K, (int)g.N, (int)g.a_ld, (int)g.sa_ld, (int)g.w_ld, (int)g.sw_ld,
-        (long)(uintptr_t)s);
+        (int64_t)(uintptr_t)s);
     return e == 0 ? RAD_OK : RAD_E_SHAPE;
 }
 

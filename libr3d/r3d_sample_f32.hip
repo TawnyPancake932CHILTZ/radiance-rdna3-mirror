@@ -70,8 +70,8 @@
 namespace {
 
 constexpr uint32_t kThreads = 256;          /* 8 waves */
-constexpr uint32_t kWave    = 32;
-constexpr uint32_t kWaves   = kThreads / kWave;
+constexpr uint32_t kSampleWave    = 32;
+constexpr uint32_t kWaves   = kThreads / kSampleWave;
 
 /* The candidate pool's depth, and the widest candidate set the narrowing stages carry in LDS (the
  * engine's declared buffer width). */
@@ -99,7 +99,7 @@ __device__ __forceinline__ float uniform01(uint64_t seed, uint64_t pos) {
 /* A block-wide maximum: a wave butterfly of fmaxf, then the wave partials. fmaxf drops a NaN, so a
  * NaN is never the result. `lds` holds kWaves floats. */
 __device__ __forceinline__ float block_max(float v, float* lds) {
-    const uint32_t lane = threadIdx.x & (kWave - 1), wave = threadIdx.x / kWave;
+    const uint32_t lane = threadIdx.x & (kSampleWave - 1), wave = threadIdx.x / kSampleWave;
     v = wave_max(v);                                   /* a butterfly of fmaxf: drops a NaN */
     if (lane == 0) lds[wave] = v;
     __syncthreads();
@@ -151,7 +151,7 @@ __global__ __launch_bounds__(kThreads) R3D_WAVES(8) void sample_argmax_kernel(
     R3D_BEST_XOR(2)
     R3D_BEST_XOR(1)
 #undef R3D_BEST_XOR
-    const uint32_t lane = threadIdx.x & (kWave - 1), wave = threadIdx.x / kWave;
+    const uint32_t lane = threadIdx.x & (kSampleWave - 1), wave = threadIdx.x / kSampleWave;
     if (lane == 0) { red[wave] = b.v; redi[wave] = b.i; }
     __syncthreads();
     if (threadIdx.x == 0) {
@@ -191,8 +191,8 @@ __global__ __launch_bounds__(kThreads) R3D_WAVES(8) void sample_temp_kernel(
  *
  * 0, -1 null, -2 bad extent, -3 pitch that does not describe the operand, -4 the HIP launch failed.
  * No allocation, no synchronisation. */
-extern "C" int r3d_sample_argmax(long lg, long tok, int M, int n_vocab, long long lg_ld,
-                                long stream) {
+extern "C" int r3d_sample_argmax(int64_t lg, int64_t tok, int M, int n_vocab, long long lg_ld,
+                                int64_t stream) {
     if (!lg || !tok) return -1;
     if (M <= 0 || n_vocab <= 0) return -2;
     if (!lg_ld) lg_ld = n_vocab;
@@ -205,8 +205,8 @@ extern "C" int r3d_sample_argmax(long lg, long tok, int M, int n_vocab, long lon
     return hipGetLastError() == hipSuccess ? 0 : -4;
 }
 
-extern "C" int r3d_sample_temp(long lg, long params, int M, int n_vocab, long long lg_ld,
-                              long stream) {
+extern "C" int r3d_sample_temp(int64_t lg, int64_t params, int M, int n_vocab, long long lg_ld,
+                              int64_t stream) {
     if (!lg || !params) return -1;
     if (M <= 0 || n_vocab <= 0) return -2;
     if (!lg_ld) lg_ld = n_vocab;
@@ -351,7 +351,7 @@ __device__ __forceinline__ uint32_t pool_pass(const void* __restrict__ x, uint32
                                               uint32_t x_ld, int xdt, int vec,
                                               float pv, uint32_t pi,
                                               float* lds_v, uint32_t* lds_i) {
-    const uint32_t lane = threadIdx.x & (kWave - 1), wave = threadIdx.x / kWave;
+    const uint32_t lane = threadIdx.x & (kSampleWave - 1), wave = threadIdx.x / kSampleWave;
     float lv[POOL], bv[POOL], cv[POOL];
     uint32_t li[POOL], bi[POOL], ci[POOL];
 #pragma unroll
@@ -516,9 +516,9 @@ __device__ __forceinline__ uint32_t row_k(const RadSampleParams& sp, uint32_t n_
  *   pairs  [M][2R]     f32, optional: (int32 id bits, value) as the all-gather moves it
  *
  * 0, -1, -2 a bad extent, -3 a pitch that does not describe the operand, -4 the launch failed. */
-extern "C" int r3d_row_topk(long x, long idx, long val, long pairs, int M, int N, int R, int x_dt,
+extern "C" int r3d_row_topk(int64_t x, int64_t idx, int64_t val, int64_t pairs, int M, int N, int R, int x_dt,
                             long long x_ld, long long idx_ld, long long val_ld, long long pairs_ld,
-                            int vocab_off, long stream) {
+                            int vocab_off, int64_t stream) {
     if (!x || !idx || !val) return -1;
     if (M <= 0 || N <= 0 || R <= 0) return -2;
     if (x_dt != 0 && x_dt != 1) return -2;
@@ -645,9 +645,9 @@ __global__ __launch_bounds__(kThreads) R3D_WAVES(4) void sample_topk_kernel(
  *
  * The candidate width is ci's last dimension, as libref takes it; the row's top_k only narrows
  * inside it. 0, -1, -2, -3, -4. */
-extern "C" int r3d_sample_topk(long lg, long params, long ci, long cv, long pairs, int M,
+extern "C" int r3d_sample_topk(int64_t lg, int64_t params, int64_t ci, int64_t cv, int64_t pairs, int M,
                                int n_vocab, int n_cand, long long lg_ld, long long ci_ld,
-                               long long cv_ld, long long pairs_ld, int vocab_off, long stream) {
+                               long long cv_ld, long long pairs_ld, int vocab_off, int64_t stream) {
     if (!lg || !params || !ci || !cv) return -1;
     if (M <= 0 || n_vocab <= 0 || n_cand <= 0 || n_cand > kCandMax) return -2;
     if (!lg_ld) lg_ld = n_vocab;
@@ -693,7 +693,7 @@ enum { ST_TOPP = 0, ST_MINP = 1, ST_TYPICAL = 2, ST_XTC = 3, ST_PICK = 4 };
 
 /* A minimum to match, for typical's cut: the smallest qualifying distance. */
 __device__ __forceinline__ float block_min(float v, float* lds) {
-    const uint32_t lane = threadIdx.x & (kWave - 1), wave = threadIdx.x / kWave;
+    const uint32_t lane = threadIdx.x & (kSampleWave - 1), wave = threadIdx.x / kSampleWave;
 #define R3D_MIN_XOR(M) v = fminf(v, r3d_xor_lane<M>(v))
     R3D_MIN_XOR(16); R3D_MIN_XOR(8); R3D_MIN_XOR(4); R3D_MIN_XOR(2); R3D_MIN_XOR(1);
 #undef R3D_MIN_XOR
@@ -873,8 +873,8 @@ __global__ __launch_bounds__(kThreads) R3D_WAVES(4) void narrow_kernel(
  * greedy row is left exactly as it was. 0, -1, -2, -3, -4. */
 namespace {
 template <int STAGE>
-int narrow_launch(long ci, long cv, long params, int M, int n_cand, long long ci_ld,
-                  long long cv_ld, long stream, long tok) {
+int narrow_launch(int64_t ci, int64_t cv, int64_t params, int M, int n_cand, long long ci_ld,
+                  long long cv_ld, int64_t stream, int64_t tok) {
     if (!ci || !cv || !params) return -1;
     if (M <= 0 || n_cand <= 0 || n_cand > kCandMax) return -2;
     if (!ci_ld) ci_ld = n_cand;
@@ -890,28 +890,28 @@ int narrow_launch(long ci, long cv, long params, int M, int n_cand, long long ci
 }
 }  /* namespace */
 
-extern "C" int r3d_sample_topp(long ci, long cv, long params, int M, int n_cand, long long ci_ld,
-                               long long cv_ld, long stream) {
+extern "C" int r3d_sample_topp(int64_t ci, int64_t cv, int64_t params, int M, int n_cand, long long ci_ld,
+                               long long cv_ld, int64_t stream) {
     return narrow_launch<ST_TOPP>(ci, cv, params, M, n_cand, ci_ld, cv_ld, stream, 0);
 }
-extern "C" int r3d_sample_minp(long ci, long cv, long params, int M, int n_cand, long long ci_ld,
-                               long long cv_ld, long stream) {
+extern "C" int r3d_sample_minp(int64_t ci, int64_t cv, int64_t params, int M, int n_cand, long long ci_ld,
+                               long long cv_ld, int64_t stream) {
     return narrow_launch<ST_MINP>(ci, cv, params, M, n_cand, ci_ld, cv_ld, stream, 0);
 }
-extern "C" int r3d_sample_typical(long ci, long cv, long params, int M, int n_cand,
-                                  long long ci_ld, long long cv_ld, long stream) {
+extern "C" int r3d_sample_typical(int64_t ci, int64_t cv, int64_t params, int M, int n_cand,
+                                  long long ci_ld, long long cv_ld, int64_t stream) {
     return narrow_launch<ST_TYPICAL>(ci, cv, params, M, n_cand, ci_ld, cv_ld, stream, 0);
 }
-extern "C" int r3d_sample_xtc(long ci, long cv, long params, int M, int n_cand, long long ci_ld,
-                              long long cv_ld, long stream) {
+extern "C" int r3d_sample_xtc(int64_t ci, int64_t cv, int64_t params, int M, int n_cand, long long ci_ld,
+                              long long cv_ld, int64_t stream) {
     return narrow_launch<ST_XTC>(ci, cv, params, M, n_cand, ci_ld, cv_ld, stream, 0);
 }
 
 /* The inverse-CDF draw over the candidate set: the splitmix64 uniform at (seed ^ PICK, pos), the
  * normaliser and the accumulation in candidate order, and the fallback to the last candidate above
  * -infinity when the f32 probabilities sum to less than u. Writes `token` only. */
-extern "C" int r3d_sample_pick(long ci, long cv, long params, long tok, int M, int n_cand,
-                               long long ci_ld, long long cv_ld, long stream) {
+extern "C" int r3d_sample_pick(int64_t ci, int64_t cv, int64_t params, int64_t tok, int M, int n_cand,
+                               long long ci_ld, long long cv_ld, int64_t stream) {
     if (!tok) return -1;
     return narrow_launch<ST_PICK>(ci, cv, params, M, n_cand, ci_ld, cv_ld, stream, tok);
 }
@@ -997,7 +997,7 @@ extern "C" int r3d_rad_row_topk(const RadArgs* a, RadStream stream) {
     return r3d_launch_status(r3d_row_topk(r3d_addr(x), r3d_addr(idx), r3d_addr(val), pairs,
                                          (int)rows, (int)N, (int)R, xdt, x_ld, idx_ld, val_ld,
                                          pairs_ld, (int)r3d_geti_or(a, "vocab_off", 0),
-                                         (long)(uintptr_t)stream));
+                                         (int64_t)(uintptr_t)stream));
 }
 
 /* ------------------------------------------------------------------ argmax and temp */
@@ -1022,7 +1022,7 @@ extern "C" int r3d_rad_sample_argmax(const RadArgs* a, RadStream stream) {
     /* argmax reads nothing from params, so a missing plane is not a refusal. */
     if (pr && pr->data) R3D_NEED(params_ok(pr, rows));
     return r3d_launch_status(r3d_sample_argmax(r3d_addr(lg), r3d_addr(tk), (int)rows, (int)n_vocab,
-                                              lg_ld, (long)(uintptr_t)stream));
+                                              lg_ld, (int64_t)(uintptr_t)stream));
 }
 
 extern "C" int r3d_rad_sample_temp(const RadArgs* a, RadStream stream) {
@@ -1037,7 +1037,7 @@ extern "C" int r3d_rad_sample_temp(const RadArgs* a, RadStream stream) {
     if (rows <= 0 || rows > 0x7fffffffLL || n_vocab > 0x7fffffffLL) return R3D_NO(RAD_E_SHAPE);
     R3D_NEED(params_ok(pr, rows));
     return r3d_launch_status(r3d_sample_temp(r3d_addr(lg), r3d_addr(pr), (int)rows, (int)n_vocab,
-                                            lg_ld, (long)(uintptr_t)stream));
+                                            lg_ld, (int64_t)(uintptr_t)stream));
 }
 
 /* ------------------------------------------------------------------ sample_topk */
@@ -1080,7 +1080,7 @@ extern "C" int r3d_rad_sample_topk(const RadArgs* a, RadStream stream) {
                                             pairs, (int)rows, (int)n_vocab, (int)n_cand, lg_ld,
                                             ci_ld, cv_ld, pairs_ld,
                                             (int)r3d_geti_or(a, "vocab_off", 0),
-                                            (long)(uintptr_t)stream));
+                                            (int64_t)(uintptr_t)stream));
 }
 
 /* ------------------------------------------------------------------ the narrowing stages and the draw */
@@ -1126,7 +1126,7 @@ static inline int cand_row_ok(const RadArgs* a, const RadTensor* ci, const RadTe
 }
 
 static int narrow_shim(const RadArgs* a, RadStream stream,
-                       int (*launch)(long, long, long, int, int, long long, long long, long)) {
+                       int (*launch)(int64_t, int64_t, int64_t, int, int, long long, long long, int64_t)) {
     const RadTensor* ci = r3d_opt(a, NW_CI);
     const RadTensor* cv = r3d_opt(a, NW_CV);
     const RadTensor* pr = r3d_opt(a, NW_PARAMS);
@@ -1135,7 +1135,7 @@ static int narrow_shim(const RadArgs* a, RadStream stream,
     const int s = cand_row_ok(a, ci, cv, pr, &M_hint, &g);
     if (s) return R3D_NO(s);
     return r3d_launch_status(launch(r3d_addr(ci), r3d_addr(cv), r3d_addr(pr), (int)g.rows,
-                                   (int)g.n_cand, g.ci_ld, g.cv_ld, (long)(uintptr_t)stream));
+                                   (int)g.n_cand, g.ci_ld, g.cv_ld, (int64_t)(uintptr_t)stream));
 }
 
 extern "C" int r3d_rad_sample_topp(const RadArgs* a, RadStream s) {
@@ -1166,5 +1166,5 @@ extern "C" int r3d_rad_sample_pick(const RadArgs* a, RadStream stream) {
     if (!r3d_contig(tk) || !r3d_aligned(r3d_p(tk), 4)) return R3D_NO(RAD_E_SHAPE);
     return r3d_launch_status(r3d_sample_pick(r3d_addr(ci), r3d_addr(cv), r3d_addr(pr), r3d_addr(tk),
                                             (int)g.rows, (int)g.n_cand, g.ci_ld, g.cv_ld,
-                                            (long)(uintptr_t)stream));
+                                            (int64_t)(uintptr_t)stream));
 }

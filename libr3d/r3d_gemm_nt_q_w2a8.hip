@@ -1,84 +1,12 @@
-/* r3d_gemm_nt_q_w2a8.hip -- gemm_nt_q at dtype=w2a8: the vocabulary projection, decode-sized.
- *
- *   y[M,N] = a[M,K] @ b[N,K]^T over a 2-bit unsigned weight code with an f16 scale and an unsigned
- *   integer zero per (row, group of K), an int8 activation with one f32 scale per row, and the int8
- *   code sums `a_sum` that remove the zero. f32 accumulate, bf16 store.
- *
- * MiniCPM5-2B's `output.weight` is N=130560, K=2048, group=128, dtype=w2a8, stored as the
- * container's joined `rad.planes` operand: a scale plane and a zero plane behind one operand
- * (b_scale). libref's `gemm_q_shape` declines w2a8, so kbench has no case for it; the row is
- * verified by a driver that builds the joined operand with `rad_planes_relayout` and compares every
- * element against `ref_gemm_nt_q`. libref's host row (`gemm_zp`) costs 135 GFLOP of CPU work per
- * token, and the engine refuses a placement no loaded library can read, so this row needs
- * `r3d_layout_gemm_nt_q_w2a8` below: it describes the container's bytes (RadLayoutFn in
- * rad_abi.h) and does no repacking.
- *
- * ---- the law, and the order inside it ---------------------------------------------------------
- *
- * gemm_zp's ZP_I8_ROW arm is the spec, and this kernel runs its order:
- *
- *   q[k]   = rad_load_bits(row n of b, 2, k)                          bits [2k,2k+2) of byte k/4
- *   is(g)  = SUM_{k in group g} (int)a[m][i8_step_pos(k)] * (int)q[k]  integers: exact
- *   sub(g) = (float)is(g) - (float)z[n][g] * a_sum[g*mpad + m]         mpad = ceil(M/16)*16 = 16
- *   acc    = acc + (sub(g) * sa[m]) * sb[n][g]                         g ascending
- *   y[m,n] = bf16(acc)
- *
- * `a_sum` is per row and per group, group-major. `sa` is one f32 per row (ZP_I8_ROW: quant_act_i8
- * scales a whole row, not a group). The parentheses in `(sub * sa) * sb` are the reference's order.
- *
- * The activation is in quant_act_i8's step order: column c sits at byte
- * i8_step_pos(c) = (c & ~12) | ((c & 4) << 1) | ((c & 8) >> 1), bits 2 and 3 of c swapped, a
- * self-inverse map. On the dword index that is a swap of bits 0 and 1, so a dword's four columns
- * stay contiguous: staging reads a's dwords in permuted order, one 4-byte load per four codes.
- *
- * Exactness. In exact f32 arithmetic `is` (integer partials under 2^24) would be exact and the
- * float steps follow the reference's order. The dot instruction is not that exact (below), so
- * 0.1-0.2% of outputs land one bf16 ulp off the reference: rel_l2 5.0e-3 at the band, no
- * non-finite values. The row is not bit-exact, and its row-table text says so.
- *
- * ---- U2 to f16 through a bias, and the bias removed with a_sum ---------------------------------
- *
- * This ISA has no int8 dot: `__builtin_amdgcn_s32sd4`, `__builtin_amdgcn_s32ud4`, `__dp4a` and the
- * matrix ops `__builtin_amdgcn_madocx_i32_i8` / `_u32_u8` are undeclared in AMD clang 24.0.0git
- * for gfx1102. The codes therefore widen to f16 and the dot runs on dot2_f16x2. v_fdot2_f32_f16
- * carries about 22 bits of mantissa on integer operands, not 24, so integer partials pushed
- * through it are inexact once they reach about 2^20. The bias choice is explained at u2x4_biased.
- *
- * The widening uses the fact that the f16 bits of (128 + x) are 0x5800 + 8x for 0 <= x < 8, so a
- * 2-bit code becomes an f16 with a mask, two shifts and an add. The dot then returns
- * is' = SUM a[k]*(128 + q[k]) = is + 128*SUM a, and SUM a over the group is a_sum[g*mpad + m],
- * which the op already carries for the zero. 128 * a_sum is exact (a power-of-two scale of an
- * integer-valued f32), so is = is' - 128*a_sum is exact and the reference's
- * sub = (float)is - (float)z*a_sum follows unchanged, at one f32 subtraction per (m, group).
- *
- * The row is not memory-bound: its 66.8 MB of codes have a streaming floor near 0.41 ms, and the
- * cost is in the loop (the group-term plane and the two barriers per chunk).
- *
- * ---- the lane map ------------------------------------------------------------------------------
- *
- * One warp per weight row n; a block of 8 waves covers 8 rows. MT is the power of two covering M,
- * and KL = 32/MT is the number of k-lanes per activation row. A chunk is CHUNK = 2048/MT codes, so
- * the staged tile is always MT*CHUNK/2 = 1024 dwords = 4 KiB, which keeps the block resident at
- * M=16. A chunk holds CHUNK/128 = 16/MT groups. Each lane takes 64 codes per chunk: one 16-byte
- * load of codes (U2 is four codes per byte), 32 dwords of activation from LDS and 32 dot2 in 16
- * dot4_f16x4. Lane l owns row m = l % MT, k-lane kl = l / MT and group ch*(16/MT) + kl/2, whose two
- * halves are the pair (l, l^MT), folded with one shfl_xor.
- *
- * Group indices ascend with the chunk index, and within a chunk the row's owner lane adds the
- * chunk's group terms in ascending g, so the accumulation is the reference's ascending g loop.
- * Reassociating the g sum would change the result; no lane does.
- *
- * LDS is accessed one quad (two dwords, 8 bytes) at a time, swizzled by `p_ix` below; unswizzled,
- * the wavefront's 32 quads for one u would all sit in the same bank pair.
- *
- * ---- refusals (codes; RAD_R3D_TRACE=1 prints the line) -----------------------------------------
- *
- * The shim mirrors gemm_ntq_impl's and gemm_zp's checks and declines two things the reference
- * accepts, each named at its site: M > 16 (the tile is 16 rows and mpad is the reference's 16-row
- * pad; the prefill vocab projection is `logits_gemm`, a tiled bf16 row), and a zero plane stored
- * sub-byte (U2/U4/U5), because the kernel reads a zero one byte at a time; that would need the
- * bit-extract path (`rad_load_bits(zb, bits, g)`). w2a8's practical form, and this container's,
- * is U8.
+/* RDNA3 U2 draft-head projection, derived from Radiance v2 libr4d's int8
+ * WMMA strategy, with gfx11 fragment replication/interleaved output mapping.
+ * Packed U2 weights are decoded in registers and reused across 16 token rows.
+ * The activation uses quant_act_i8 step order; sums are group-major at Mpad16.
+ * Integer dot products are exact. For each K128 group, in ascending order:
+ *   acc += ((float(dot) - float(zero) * a_sum) * a_scale) * f16_weight_scale.
+ * BF16 output, M1..16, arbitrary positive N, K divisible by128. No persistent
+ * expanded weights, split-K reassociation, host metadata readback, or card-name
+ * tuning. The old biased-F16 dot2 kernel remains an unregistered benchmark oracle.
  */
 
 #include <hip/hip_runtime.h>
@@ -89,6 +17,7 @@
 #include "r3d_args.h"
 
 #include "rad_planes.h"
+#include "r3d_w2a8_planes.h"
 
 namespace {
 
@@ -247,6 +176,52 @@ gemm_w2a8_kernel(const int8_t* __restrict__ a, const float* __restrict__ sa, int
     if (live && kl == 0 && m < M) y[(long long)m * y_pitch + n] = f32_to_bf16(acc);
 }
 
+// RDNA4's draft-head strategy: int8 WMMA, shared packed weights across token
+// rows, integer zero-point removal. gfx11 needs 16 input bytes replicated in
+// both half waves and exposes interleaved output rows. Decode canonical U2 in
+// registers, so the model's packed VRAM footprint and relayout stay unchanged.
+// Walk K128 groups in order (no split-K reassociation) and retain the reference
+// scale parentheses. Unlike the old biased dot2, the integer partial is exact.
+using W2I4=int __attribute__((ext_vector_type(4)));
+using W2I8=int __attribute__((ext_vector_type(8)));
+__device__ inline uint32_t w2_expand4(uint32_t v) {
+    return (v&3u)|((v&12u)<<6)|((v&48u)<<12)|((v&192u)<<18);
+}
+__global__ __launch_bounds__(128) void gemm_w2a8_wmma(
+    const int8_t* a,const float* sa,const uint8_t* b,const uint16_t* sb,int sb_rb,
+    const uint8_t* zq,int z_rb,const float* asum,uint16_t* y,int M,int N,int K,int a_ld,int y_ld) {
+    const int lane=threadIdx.x&31,wave=threadIdx.x>>5,r=lane&15,half=lane>>4;
+    const int n0=blockIdx.x*64+wave*16,n=min(n0+r,N-1);
+    float total[8]={};
+    const float as=r<M?sa[r]:0.0f;
+    for(int g=0;g<K/128;++g) {
+        W2I8 acc={0,0,0,0,0,0,0,0};
+#pragma unroll
+        for(int kk=0;kk<8;++kk) {
+            const uint32_t packed=*(const uint32_t*)(b+(size_t)n*(K/4)+g*32+kk*4);
+            W2I4 wf={int(w2_expand4(packed)),int(w2_expand4(packed>>8)),
+                     int(w2_expand4(packed>>16)),int(w2_expand4(packed>>24))};
+            W2I4 xf={0,0,0,0};
+            if(r<M) {
+                const auto xp=(const uint32_t*)(a+(size_t)r*a_ld+g*128+kk*16);
+                // quant_act_i8 swaps dwords 1 and 2 within each 16-code step.
+                xf=W2I4{int(xp[0]),int(xp[2]),int(xp[1]),int(xp[3])};
+            }
+            acc=__builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(true,wf,true,xf,acc,false);
+        }
+        const float sum=r<M?asum[g*16+r]:0.0f;
+#pragma unroll
+        for(int j=0;j<8;++j) {
+            const int row=min(n0+2*j+half,N-1);
+            const float z=zq[(size_t)row*z_rb+g],s=f16_to_f32(sb[(size_t)row*(sb_rb/2)+g]);
+            const float sub=float(acc[j])-z*sum;
+            total[j]+=(sub*as)*s;
+        }
+    }
+#pragma unroll
+    for(int j=0;j<8;++j)if(r<M&&n0+2*j+half<N)y[(size_t)r*y_ld+n0+2*j+half]=f32_to_bf16(total[j]);
+}
+
 int mt_for(int M) { return M <= 1 ? 1 : M <= 2 ? 2 : M <= 4 ? 4 : M <= 8 ? 8 : kMTMax; }
 
 }   // namespace
@@ -298,9 +273,9 @@ extern "C" int r3d_w2a8_probe_launch(const int8_t* a, const uint8_t* codes, floa
     return hipGetLastError() == hipSuccess ? 0 : -1;
 }
 
-extern "C" int r3d_gemm_nt_q_w2a8(long a, long a_scale, long b, long b_scale, long a_sum, long y,
+static int w2a8_launch(int64_t a, int64_t a_scale, int64_t b, int64_t b_scale, int64_t a_sum, int64_t y,
                                   int M, int N, int K, int group, int a_ld, int y_ld, int nt,
-                                  long stream)
+                                  int64_t stream,bool wmma)
 {
     (void)nt;
     if (!a || !a_scale || !b || !b_scale || !a_sum || !y) return -1;
@@ -309,7 +284,8 @@ extern "C" int r3d_gemm_nt_q_w2a8(long a, long a_scale, long b, long b_scale, lo
     if (group != kGroup) return -2;                   /* chunk = 128*16/MT */
     if (K % kGroup) return -2;
     if (K % 16) return -2;                            /* the step order is a 16-byte step */
-    const int mt = mt_for(M);
+    int mt = mt_for(M);
+    while (mt < kMTMax && K % (2048 / mt)) mt *= 2;
     const int chunk = 2048 / mt;
     if (K % chunk) return -2;                         /* ragged chunk: the tile would read past K */
     const int G = K / group;
@@ -319,17 +295,35 @@ extern "C" int r3d_gemm_nt_q_w2a8(long a, long a_scale, long b, long b_scale, lo
     if (a_ld % 4) return -3;                          /* four codes per dword, staged whole */
     if (((uintptr_t)b & 15u) || ((uintptr_t)a & 3u)) return -3;
 
+#ifdef _WIN32
+    // layout/relayout validate the canonical F16-scale/U8-zero form once on
+    // the host. Reuse its deterministic offsets; no GPU readback or fence.
+    RadPlanesEntry descriptor[2];
+    if (r3d_w2a8_plan(N, K, descriptor) < 0) return -2;
+    const RadPlanesEntry* es = &descriptor[0];
+    const RadPlanesEntry* ez = &descriptor[1];
+    const void* sp = (const uint8_t*)(uintptr_t)b_scale + es->offset;
+    const void* zp = (const uint8_t*)(uintptr_t)b_scale + ez->offset;
+#else
     const RadPlanesHeader* h = rad_planes_header((const void*)(uintptr_t)b_scale);
     if (!h) return -2;                                /* not the joined form: rad.planes is expected */
     const RadPlanesEntry* es = nullptr;
     const RadPlanesEntry* ez = nullptr;
     const void* sp = rad_planes_find((const void*)(uintptr_t)b_scale, "scale", &es);
     const void* zp = rad_planes_find((const void*)(uintptr_t)b_scale, "zero", &ez);
+#endif
     if (!sp || !zp || !es || !ez) return -2;
     if (es->dtype != RAD_F16) return -2;              /* this kernel reads an f16 scale */
     if (ez->dtype != RAD_U8) return -2;               /* ...and a byte-wide zero; see the header */
     if (es->rows != N || es->cols != G || ez->rows != N || ez->cols != G) return -2;
     if ((es->row_bytes & 1) || es->row_bytes < 2 * G || ez->row_bytes < G) return -3;
+
+    if(wmma) {
+        R3D_KLAUNCH(R3D_KNAME(gemm_w2a8_wmma),dim3((N+63)/64),dim3(128),(hipStream_t)stream,
+            (const int8_t*)a,(const float*)a_scale,(const uint8_t*)b,(const uint16_t*)sp,(int)es->row_bytes,
+            (const uint8_t*)zp,(int)ez->row_bytes,(const float*)a_sum,(uint16_t*)y,M,N,K,a_ld,y_ld);
+        return hipGetLastError()==hipSuccess?0:-4;
+    }
 
 #define R3D_W2A8_LAUNCH(MT)                                                                          \
     do {                                                                                             \
@@ -349,6 +343,16 @@ extern "C" int r3d_gemm_nt_q_w2a8(long a, long a_scale, long b, long b_scale, lo
     }
 #undef R3D_W2A8_LAUNCH
     return hipGetLastError() == hipSuccess ? 0 : -4;
+}
+
+extern "C" int r3d_gemm_nt_q_w2a8(int64_t a,int64_t sa,int64_t b,int64_t sb,int64_t sum,int64_t y,
+    int M,int N,int K,int group,int ald,int yld,int nt,int64_t stream) {
+    return w2a8_launch(a,sa,b,sb,sum,y,M,N,K,group,ald,yld,nt,stream,true);
+}
+// Qualification oracle for interleaved same-buffer microbenchmarks; not registered.
+extern "C" int r3d_gemm_nt_q_w2a8_dot2(int64_t a,int64_t sa,int64_t b,int64_t sb,int64_t sum,int64_t y,
+    int M,int N,int K,int group,int ald,int yld,int nt,int64_t stream) {
+    return w2a8_launch(a,sa,b,sb,sum,y,M,N,K,group,ald,yld,nt,stream,false);
 }
 
 /* ================================================================== the shim
@@ -378,7 +382,7 @@ extern "C" int r3d_rad_gemm_nt_q_w2a8(const RadArgs* a, RadStream s)
 
     const long long N = r3d_geti_or(a, "N", 0), K = r3d_geti_or(a, "K", 0);
     const long long group = r3d_geti_or(a, "group", 0);
-    if (N < 1 || K < 1) return R3D_NO(RAD_E_SHAPE);
+    if (N < 1 || N > INT_MAX || K < 1 || K > INT_MAX) return R3D_NO(RAD_E_SHAPE);
     if (group != kGroup) return R3D_NO(RAD_E_SHAPE);          /* no defaulting: gemm_zp refuses 0 */
     if (K % group || K % 16) return R3D_NO(RAD_E_SHAPE);
     const long long G = K / group;
@@ -399,6 +403,7 @@ extern "C" int r3d_rad_gemm_nt_q_w2a8(const RadArgs* a, RadStream s)
     if (yp < N) return R3D_NO(RAD_E_STRIDE);
     if (!r3d_contig(ASUM)) return R3D_NO(RAD_E_STRIDE);
 
+#ifndef _WIN32
     const RadPlanesHeader* h = rad_planes_header(r3d_p(BS));
     if (!h) return R3D_NO(RAD_E_DTYPE);                       /* the joined form is the operand */
     const RadPlanesEntry* es = nullptr;
@@ -412,12 +417,24 @@ extern "C" int r3d_rad_gemm_nt_q_w2a8(const RadArgs* a, RadStream s)
                                        * path (rad_load_bits). U8 is w2a8's form. */
     if (es->rows != N || es->cols != G || ez->rows != N || ez->cols != G) return R3D_NO(RAD_E_SHAPE);
     if ((es->row_bytes & 1) || es->row_bytes < 2 * G || ez->row_bytes < G) return R3D_NO(RAD_E_STRIDE);
+#else
+    RadPlanesEntry expected[2];
+    const int64_t bytes = r3d_w2a8_plan(N, K, expected);
+    // Ctx::bind_weights preserves the declared logical view [N,K], even when
+    // the loader stores a joined byte layout. A standalone driver may instead
+    // supply that stored [bytes] view. Neither is a device-header read.
+    const bool logical = BS->rank == 2 && BS->dtype == RAD_F16 &&
+                         BS->shape[0] == N && BS->shape[1] == K && r3d_contig(BS);
+    const bool stored = BS->rank == 1 && r3d_contig(BS) &&
+                        (BS->dtype == RAD_U8 || BS->dtype == RAD_F16) && BS->shape[0] >= bytes;
+    if (bytes < 0 || (!logical && !stored)) return R3D_NO(RAD_E_SHAPE);
+#endif
 
     if (!r3d_aligned(r3d_p(A), 4) || !r3d_aligned(r3d_p(B), 16)) return R3D_NO(RAD_E_ALIGN);
 
     const int rc = r3d_gemm_nt_q_w2a8(
         r3d_addr(A), r3d_addr(AS), r3d_addr(B), r3d_addr(BS), r3d_addr(ASUM), r3d_addr(Y), (int)M,
-        (int)N, (int)K, (int)group, (int)ap, (int)yp, 0, (long)s);
+        (int)N, (int)K, (int)group, (int)ap, (int)yp, 0, (int64_t)s);
     /* Launcher codes (null, shape, pitch, HIP) to RAD codes, as in the gated row. */
     if (rc == 0) return RAD_OK;
     return R3D_NO(rc == -1 ? RAD_E_INVAL : rc == -2 ? RAD_E_SHAPE
@@ -456,6 +473,14 @@ extern "C" int r3d_relayout_gemm_nt_q_w2a8(const RadParam* p, int n_p, int opera
 {
     (void)p; (void)n_p;
     if (operand != 3) return RAD_E_UNSUPPORTED;
+#ifdef _WIN32
+    const char* dt = r3d_pgets(p, n_p, "dtype");
+    if (dt && !std::strcmp(dt, "w2a8")) {
+        const int rc = r3d_w2a8_validate_planes(enc, sel, planes, n_planes,
+            r3d_pgeti_or(p, n_p, "N", 0), r3d_pgeti_or(p, n_p, "K", 0));
+        if (rc != RAD_OK) return rc;
+    }
+#endif
     return rad_planes_relayout(enc, sel, planes, n_planes, dst, dst_bytes);
 }
 
@@ -516,5 +541,12 @@ extern "C" int r3d_layout_gemm_nt_q_w2a8(const RadParam* p, int n_p, int operand
             if (!ok) return r3d_layout_trace("r3d_layout_gemm_nt_q_w2a8", operand, r3d_pgets(p, n_p, "dtype"), n, RAD_E_DTYPE);                              /* zero_dt: never signed */
         }
     }
+#ifdef _WIN32
+    if (!std::strcmp(dt, "w2a8")) {
+        const int rc = r3d_w2a8_validate_planes(enc, sel, planes, n,
+            r3d_pgeti_or(p, n_p, "N", 0), r3d_pgeti_or(p, n_p, "K", 0));
+        if (rc != RAD_OK) return r3d_layout_trace("r3d_layout_gemm_nt_q_w2a8", operand, dt, n, rc);
+    }
+#endif
     return r3d_layout_trace("r3d_layout_gemm_nt_q_w2a8", operand, r3d_pgets(p, n_p, "dtype"), n, rad_planes_layout(enc, sel, planes, n, out));
 }

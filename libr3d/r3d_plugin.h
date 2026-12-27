@@ -187,7 +187,8 @@ int r3d_rad_gdn_conv_update(const RadArgs* a, RadStream s);
 /* --- r3dh_gdn_recurrent_update.hip (libhalo's): the gated-delta-net recurrent state update at
  * decode against the paged state cache, in either state form (per_candidate or anchor). */
 extern "C" int r3dh_rad_gdn_recurrent_update(const RadArgs* a, RadStream s);
-extern "C" int r3dh_rad_gdn_conv_recurrent_update(const RadArgs* a, RadStream s);
+extern "C" int r3dh_rad_gdn_conv_recurrent_update_had(const RadArgs*, RadStream);
+int r3dh_rad_gdn_conv_recurrent_update(const RadArgs* a, RadStream s);
 
 /* --- r3d_expert_scale_bf16.hip: each routing weight times its expert's own scale, in place. */
 int r3d_rad_expert_scale_bf16(const RadArgs* a, RadStream s);
@@ -413,6 +414,14 @@ int r3d_shape_logits_gemm_bf16  (const RadParam*, int, int, RadOpdDesc*);
 int r3d_rad_silu_mul             (const RadArgs* a, RadStream s);
 int r3d_rad_rmsnorm_quant_fp8    (const RadArgs* a, RadStream s);
 int r3d_shape_rmsnorm_quant_fp8  (const RadParam*, int, int, RadOpdDesc*);
+
+/* h256/gqa6, block 16; BF16 query, BF16 or FP8 cache. */
+int r3d_rad_attn_h256_bf16_decode(const RadArgs*, RadStream);
+int r3d_rad_attn_h256_bf16_prefill(const RadArgs*, RadStream);
+int r3d_rad_attn_h256_fp8_decode(const RadArgs*, RadStream);
+int r3d_rad_attn_h256_fp8_prefill(const RadArgs*, RadStream);
+int64_t r3d_attn_h256_decode_scratch(const RadArgs*);
+int64_t r3d_attn_h256_prefill_scratch(const RadArgs*);
 
 }  /* extern "C" */
 
