@@ -22,3 +22,14 @@ The Group256 compatibility result, the 16-split performance result, and IQ8R/BF1
 Validation reports and sanitized evidence: `https://github.com/TawnyPancake932CHILTZ/rdna3-iq8r-lab`
 
 All work is **AI-assisted, human-directed hardware validation**. This material is **experimental, not production-ready, and not upstream-reviewed**; it may not be continuously maintained. Only the exact GPU, models, configurations, and test scopes in the reports are covered. Publication here preserves reproducible evidence and candidates; it does not claim mature upstream contributions.
+
+## Other RDNA3 GPUs — untested portability hypothesis
+
+| Target | Status | Evidence required before claiming support |
+|---|---|---|
+| RX 7800 XT / gfx1101 / Windows | Tested only with MiniCPM5-2B and the documented configurations | Numerical regression, real-model loading/generation, and scoped performance evidence already recorded |
+| Other RDNA3 GPUs, including gfx1100 and gfx1102 | **UNTESTED — architectural portability is only an unverified hypothesis** | Independent numerical regression, real-model loading/generation, and performance tests on each target GPU and environment |
+
+The patches target the RDNA3/gfx11 kernel path, so other RDNA3 GPUs are reasonable candidates for further experiments. However, the current hardware coverage is one RX 7800 XT. No other RDNA3 GPU is available for numerical regression, real-model loading, or performance testing. Different GPU models, VRAM capacities, drivers, and ROCm environments therefore remain unverified, and operability, numerical correctness, and performance cannot be guaranteed.
+
+This is an experimental-coverage limitation, not a software restriction. Even if another GPU runs the patch, that would not establish compatibility with other IQ8R models, context lengths, concurrency levels, or ROCm versions. **Do not describe this work as general RDNA3 support.**
