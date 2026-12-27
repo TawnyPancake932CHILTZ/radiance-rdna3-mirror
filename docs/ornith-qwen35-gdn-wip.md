@@ -6,6 +6,10 @@
 
 This branch preserves an experimental checkpoint for Ornith-1.5-9B IQ8R on RX 7800 XT／gfx1101／Windows. It is not a completed GDN Group256 implementation.
 
+- [Validation index](ornith-qwen35-gdn-validation.md): historical evidence, current gaps, and the next required gate.
+- [Downloadable patches](../patches/README.md): public LF patch files, hashes, required base, and application order.
+- Direct base: `feat/libr3diqr-rdna3-iq8r-g256`; compare against that branch rather than `main` to isolate the Ornith delta.
+
 ## What has evidence
 
 - The Group256 patch passed the Ornith architecture-declaration stage while the same-source original was rejected at that stage.
@@ -25,6 +29,8 @@ The branch applies two preserved snapshot diffs and intentionally does **not** i
 2. GDN current unbuilt candidate, original snapshot diff SHA256 `8470B7FF4A7AD394FE42E8D26816EB3CB1AAF48B76A14085FACF994188645370`.
 
 The transformed h256/gqa4 patch SHA256 is `F37F9AF4256CD0CAACCD78FC0F438EE05ABADF64C74AB8B202DE03195953A355`; the separate GQA4 test-registration context patch is `9C98B544BBA9E19A64829760B8A11522C743153B5403C7E8C7261A70096E78DB`; the transformed GDN patch is `A56A46CBE2996E850C2CE6DC8E258A14C381C7086D4E2E168D321965B84B4146`. The transformation removes duplicated `work/src-baseline` snapshot entries and rewrites candidate path prefixes. Because the Group256 base already contains `libr3diqr/CMakeLists.txt`, only the candidate's five GQA4 test-registration lines are retained for that file; other candidate source bytes are preserved.
+
+Downloadable public LF versions are in [`patches/`](../patches/README.md). Their SHA256 values are listed there; the h256/gqa4 and GDN hashes differ from the transformed values above only because the public files normalize CRLF to LF.
 
 ## Required next steps
 

@@ -1,0 +1,14 @@
+--- a/libr3diqr/CMakeLists.txt
++++ b/libr3diqr/CMakeLists.txt
+@@ -31,6 +31,11 @@
+ target_include_directories(r3di_attention_gpu_test PRIVATE ../libr3d ${RAD_ROCM_ROOT}/include)
+ target_compile_definitions(r3di_attention_gpu_test PRIVATE R3D_TEST_DLL=1 NOMINMAX __HIP_PLATFORM_AMD__=1)
+ set_target_properties(r3di_attention_gpu_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
++add_executable(r3di_attention_gqa4_gpu_test ../libr3d/tests/h256_gpu.cpp)
++target_link_libraries(r3di_attention_gqa4_gpu_test PRIVATE radiance::abi ${RAD_HIP_RUNTIME})
++target_include_directories(r3di_attention_gqa4_gpu_test PRIVATE ../libr3d ${RAD_ROCM_ROOT}/include)
++target_compile_definitions(r3di_attention_gqa4_gpu_test PRIVATE R3D_TEST_DLL=1 R3D_TEST_GQA=4 NOMINMAX __HIP_PLATFORM_AMD__=1)
++set_target_properties(r3di_attention_gqa4_gpu_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+ add_executable(r3di_attention_contract_test ../libr3d/tests/h256_contract.cpp)
+ target_link_libraries(r3di_attention_contract_test PRIVATE radiance::abi)
+ target_include_directories(r3di_attention_contract_test PRIVATE ../libr3d)

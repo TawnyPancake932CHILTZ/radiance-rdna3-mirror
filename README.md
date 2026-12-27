@@ -1,3 +1,18 @@
+> [!WARNING]
+> **UNVERIFIED ORNITH / QWEN3.5 GDN GROUP256 EXPERIMENT**
+>
+> **Not requesting merge. Not part of the validated baseline. Not production-ready.**
+>
+> This branch is based on [`feat/libr3diqr-rdna3-iq8r-g256`](https://github.com/TawnyPancake932CHILTZ/radiance-rdna3-mirror/tree/feat/libr3diqr-rdna3-iq8r-g256), not directly on `main`. Compare it against that feature branch to isolate the Ornith changes; comparing against `main` also includes Group256 and the shared KVMem base.
+>
+> **Do not use this branch for an upstream merge request.** The current GDN entry fix has not been rebuilt, has not passed complete numerical regression, and has not generated an Ornith response.
+>
+> Start here: [WIP scope](docs/ornith-qwen35-gdn-wip.md) · [Validation index](docs/ornith-qwen35-gdn-validation.md) · [Downloadable patches and application order](patches/README.md).
+>
+> **未验证、不求合并、不进 baseline。当前入口修复尚未重新编译或完成数值回归。**
+>
+> The original upstream Radiance README follows below.
+
 # radiance
 
 An inference server for AMD GPUs, in C++ and HIP: language models, and image, video, speech and

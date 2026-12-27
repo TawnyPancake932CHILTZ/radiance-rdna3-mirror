@@ -1,0 +1,387 @@
+--- a/libr3d/CMakeLists.txt
++++ b/libr3d/CMakeLists.txt
+@@ -79,6 +79,7 @@
+   # cache. The walk is shared; the tile is what a workgroup stages once and every wave consumes.
+   "r3d_attn_paged_h128|"
+   "r3d_attn_paged_h256_gqa6|"
++  "r3d_attn_paged_h256_gqa4|"
+   # The sampler's spine: the row's top-R in one scan, and the stages that turn the candidate plane
+   # the top-R produces into one token -- argmax, temp, top-k, the draw, and the four narrowings.
+   "r3d_sample_f32|"
+@@ -173,6 +174,7 @@
+     "r3d_gemm_bf16_nt_m16_wmma|"
+     "r3d_gemm_bf16_nt_m64_wmma|"
+     "r3d_attn_paged_h256_gqa6|"
++    "r3d_attn_paged_h256_gqa4|"
+     "r3dh_gdn_kkt_solve|"
+     "r3dh_gdn_chunk_scan|"
+     "r3dh_gdn_recurrent_update|"
+--- a/libr3d/r3d_attn_h256_contract.h
++++ b/libr3d/r3d_attn_h256_contract.h
+@@ -11,13 +11,14 @@
+     return tokens > 0 && heads > 0 && heads <= 65535 && tokens <= limit / heads;
+ }
+ 
+-static inline int r3d_attn_h256_params(const RadArgs* a, bool decode) {
+-    if (!a) return RAD_E_INVAL;
+-    if (r3d_geti_or(a, "head_dim", 0) != 256 || r3d_geti_or(a, "gqa", 0) != 6 ||
++static inline int r3d_attn_h256_params(const RadArgs* a, bool decode, int expected_gqa = 6) {
++    if (!a || expected_gqa <= 0 || expected_gqa > 64) return RAD_E_INVAL;
++    if (r3d_geti_or(a, "head_dim", 0) != 256 || r3d_geti_or(a, "gqa", 0) != expected_gqa ||
+         r3d_geti_or(a, "block_size", 16) != 16 || r3d_geti_or(a, "window", 0) != 0)
+         return RAD_E_SHAPE;
+     const auto q = r3d_geti_or(a, "q_len", 0);
+-    if (q < 1 || q > INT_MAX / 256 || (decode ? q > 10 : q < 11)) return RAD_E_SHAPE;
++    const auto max_decode_q = 64 / expected_gqa;
++    if (q < 1 || q > INT_MAX / 256 || (decode ? q > max_decode_q : q <= max_decode_q)) return RAD_E_SHAPE;
+     const auto causal = r3d_geti_or(a, "causal", 1);
+     if (causal != 0 && causal != 1) return RAD_E_INVAL;
+     // Match the imported upstream rows: this path is qualified for causal attention.
+@@ -30,21 +31,21 @@
+ }
+ 
+ // Scratch hooks are also called at declare time with parameters but no tensors.
+-static inline int r3d_attn_h256_declare(const RadArgs* a, bool decode) {
+-    const int rc = r3d_attn_h256_params(a, decode);
++static inline int r3d_attn_h256_declare(const RadArgs* a, bool decode, int expected_gqa = 6) {
++    const int rc = r3d_attn_h256_params(a, decode, expected_gqa);
+     if (rc != RAD_OK) return rc;
+     const auto nh = r3d_geti_or(a, "n_head", 0);
+     const auto ns = r3d_geti_or(a, "max_seqs", 0);
+     const auto ctx = r3d_geti_or(a, "max_ctx", 0);
+-    if (nh <= 0 || nh > 65535 || nh % 6 || ns <= 0 || ns > 65535 ||
++    if (nh <= 0 || nh > 65535 || nh % expected_gqa || ns <= 0 || ns > 65535 ||
+         ctx <= 0 || ctx > INT_MAX - 64 ||
+         !r3d_attn_h256_extent(ns * r3d_geti_or(a, "q_len", 0), nh, decode))
+         return RAD_E_SHAPE;
+     return RAD_OK;
+ }
+ 
+-static inline int r3d_attn_h256_validate(const RadArgs* a, bool decode, uint32_t kv_dtype) {
+-    const int rc = r3d_attn_h256_params(a, decode);
++static inline int r3d_attn_h256_validate(const RadArgs* a, bool decode, uint32_t kv_dtype, int expected_gqa = 6) {
++    const int rc = r3d_attn_h256_params(a, decode, expected_gqa);
+     if (rc != RAD_OK) return rc;
+     const int required[] = {0, 1, 2, 3, 7};
+     for (int i : required) {
+@@ -65,7 +66,7 @@
+         bt->dtype != RAD_I32 || seq->dtype != RAD_I32) return RAD_E_DTYPE;
+     if ((q->rank != 2 && q->rank != 3) || kv->rank != 4 || bt->rank != 2 || seq->rank != 1 ||
+         kv->shape[2] != 16 || kv->shape[3] != 512) return RAD_E_SHAPE;
+-    const auto heads = kv->shape[1] * 6;
++    const auto heads = kv->shape[1] * expected_gqa;
+     if (!r3d_attn_h256_extent(q->shape[0], heads, decode) || bt->shape[0] > 65535)
+         return RAD_E_SHAPE;
+     if ((q->rank == 3 && (q->shape[1] != heads || q->shape[2] != 256)) ||
+@@ -96,11 +97,11 @@
+     return RAD_OK;
+ }
+ 
+-static inline int r3d_attn_h256_scratch_contract(const RadArgs* a, bool decode) {
++static inline int r3d_attn_h256_scratch_contract(const RadArgs* a, bool decode, int expected_gqa = 6) {
+     if (r3d_geti_or(a, "n_head", 0) > 0 && r3d_geti_or(a, "max_seqs", 0) > 0)
+-        return r3d_attn_h256_declare(a, decode);
++        return r3d_attn_h256_declare(a, decode, expected_gqa);
+     const auto* kv = a ? r3d_opt(a, 1) : nullptr;
+     if (!kv) return RAD_E_INVAL;
+     if (kv->dtype != RAD_BF16 && kv->dtype != RAD_F8E4M3) return RAD_E_DTYPE;
+-    return r3d_attn_h256_validate(a, decode, kv->dtype);
++    return r3d_attn_h256_validate(a, decode, kv->dtype, expected_gqa);
+ }
+--- a/libr3d/attn_h256/r3da_attn_args.h
++++ b/libr3d/attn_h256/r3da_attn_args.h
+@@ -29,10 +29,13 @@
+ 
+ /* Checks libr3da's compiled-in geometry against the row table, so a libr3da rebuilt for a
+  * different head size cannot silently change what the rows mean. */
++#ifndef R3DA_ATTN_GQA
++#define R3DA_ATTN_GQA 6
++#endif
+ static inline int check_dims_once() {
+     int hd = 0, gqa = 0, bs = 0, rows = 0;
+     r3da_attn_dims(&hd, &gqa, &bs, &rows);
+-    return (hd == 256 && gqa == 6 && bs == 16 && rows == 64) ? RAD_OK : RAD_E_SHAPE;
++    return (hd == 256 && gqa == R3DA_ATTN_GQA && bs == 16 && rows == 64) ? RAD_OK : RAD_E_SHAPE;
+ }
+ 
+ /* Operand indices, from oAttnPaged in r3da_rows.cpp. */
+--- /dev/null
++++ b/libr3d/r3d_attn_paged_h256_gqa4.hip
+@@ -0,0 +1,57 @@
++/* Experimental gfx110x h256/gqa4 BF16 attention for Qwen3.5 siblings.
++ * Reuses the audited h256 template bodies at GQA=4; no gqa6 constraint is widened.
++ * Only ordinary causal launches, block 16 and BF16 KV are registered here. */
++#define R3DA_ATTN_GQA 4
++#define r3da_attn_dims r3da_attn_dims_gqa4
++#define r3da_cfg_split r3da_cfg_split_gqa4
++#include "r3d_attn_h256_contract.h"
++#include "attn_h256/r3da_attn_args.h"
++#include "attn_h256/r3da_attn_prefill_h256_gqa6.hip"
++#include "attn_h256/r3da_attn_decode_h256_gqa6.hip"
++
++extern "C" void r3da_attn_dims(int* hd, int* gqa, int* bs, int* rows) {
++    if (hd) *hd = 256; if (gqa) *gqa = 4; if (bs) *bs = 16; if (rows) *rows = 64;
++}
++extern "C" void r3da_cfg_split(const RadArgs* a, R3daSplitCfg* out) {
++    out->splits = (int)r3d_geti_or(a, "splits", 0);
++}
++
++namespace {
++constexpr int kPrefillWarps = 24, kPrefillTile = 48, kPrefillOpt = 3954187;
++
++template<bool Decode>
++int launch_gqa4_bf16(const RadArgs* a, RadStream stream) {
++    const int valid = r3d_attn_h256_validate(a, Decode, RAD_BF16, 4);
++    if (valid != RAD_OK) return valid;
++    R3daArgs r;
++    int rc;
++    if constexpr (Decode) {
++        rc = decode_common<256, 4, 16, R3DA_D_OPT>(a, &r);
++        if (rc != RAD_OK) return rc;
++        return decode_launch<256, 4, 16, R3DA_D_OPT, 1>(&r, (hipStream_t)stream);
++    } else {
++        rc = fill_paged(a, &r, 256);
++        if (rc != RAD_OK) return rc;
++        r3da_prefill_split_setup<kPrefillWarps, kPrefillTile, 256, 4>(a, &r);
++        return r3da_prefill_launch<kPrefillWarps, kPrefillTile, 256, 4, 16, 1, kPrefillOpt>(
++            &r, (hipStream_t)stream);
++    }
++}
++}
++
++extern "C" int r3d_rad_attn_h256_gqa4_bf16_decode(const RadArgs* a, RadStream s) {
++    return launch_gqa4_bf16<true>(a, s);
++}
++extern "C" int r3d_rad_attn_h256_gqa4_bf16_prefill(const RadArgs* a, RadStream s) {
++    return launch_gqa4_bf16<false>(a, s);
++}
++extern "C" int64_t r3d_attn_h256_gqa4_decode_scratch(const RadArgs* a) {
++    const int rc = r3d_attn_h256_scratch_contract(a, true, 4);
++    if (rc != RAD_OK) return rc;
++    return decode_scratch<256, 4, 16, R3DA_D_OPT>(a);
++}
++extern "C" int64_t r3d_attn_h256_gqa4_prefill_scratch(const RadArgs* a) {
++    const int rc = r3d_attn_h256_scratch_contract(a, false, 4);
++    if (rc != RAD_OK) return rc;
++    return r3da_prefill_scratch<kPrefillWarps, kPrefillTile, 256, 4>(a);
++}
+--- a/libr3d/r3d_plugin.h
++++ b/libr3d/r3d_plugin.h
+@@ -423,6 +423,12 @@
+ int64_t r3d_attn_h256_decode_scratch(const RadArgs*);
+ int64_t r3d_attn_h256_prefill_scratch(const RadArgs*);
+ 
++/* Experimental h256/gqa4, block 16; BF16 query and BF16 cache only. */
++int r3d_rad_attn_h256_gqa4_bf16_decode(const RadArgs*, RadStream);
++int r3d_rad_attn_h256_gqa4_bf16_prefill(const RadArgs*, RadStream);
++int64_t r3d_attn_h256_gqa4_decode_scratch(const RadArgs*);
++int64_t r3d_attn_h256_gqa4_prefill_scratch(const RadArgs*);
++
+ }  /* extern "C" */
+ 
+ #endif  /* RAD_R3D_PLUGIN_H */
+--- a/libr3d/r3d_rows.cpp
++++ b/libr3d/r3d_rows.cpp
+@@ -1481,6 +1481,15 @@
+     C_EQ("head_dim", 256), C_EQ("gqa", 6), C_EQ("block_size", 16),
+     C_EQ("window", 0), C_EQ("causal", 1), C_GE("q_len", 11) };
+ 
++static const RadConstraint cAttnH256Gqa4Bf16Decode[] = {
++    C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "bf16"),
++    C_EQ("head_dim", 256), C_EQ("gqa", 4), C_EQ("block_size", 16),
++    C_EQ("window", 0), C_EQ("causal", 1), C_GE("q_len", 1), C_LE("q_len", 16) };
++static const RadConstraint cAttnH256Gqa4Bf16Prefill[] = {
++    C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "bf16"),
++    C_EQ("head_dim", 256), C_EQ("gqa", 4), C_EQ("block_size", 16),
++    C_EQ("window", 0), C_EQ("causal", 1), C_GE("q_len", 17) };
++
+ static const RadConstraint cAttnH256Fp8Decode[] = {
+     C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "fp8_e4m3"),
+     C_EQ("head_dim", 256), C_EQ("gqa", 6), C_EQ("block_size", 16),
+@@ -2722,6 +2731,23 @@
+   nullptr, nullptr, r3d_rad_attn_h256_bf16_prefill, r3d_attn_h256_prefill_scratch,
+   nullptr, nullptr, r3d_shape_attn_paged },
+ 
++{ "attn_paged_h256_gqa4_bf16_decode", "attn_paged", "attn",
++  "experimental gfx11 WMMA h256/gqa4 BF16 attention, GQA-specialized from the h256 body",
++  "block_size 16, window 0, causal; decode q_len 1..16; tolerance-based FP64-oracle validation required",
++  "bf16 query/output, bf16 cache; Ornith/Qwen3.5 sibling bring-up only",
++  RAD_DOMAIN_DEVICE, R3D_PRIO_ATTN_DECODE,
++  ROW(cAttnH256Gqa4Bf16Decode), NOTUNE,
++  nullptr, nullptr, r3d_rad_attn_h256_gqa4_bf16_decode, r3d_attn_h256_gqa4_decode_scratch,
++  nullptr, nullptr, r3d_shape_attn_paged },
++{ "attn_paged_h256_gqa4_bf16_prefill", "attn_paged", "attn",
++  "experimental gfx11 WMMA h256/gqa4 BF16 attention, GQA-specialized from the h256 body",
++  "block_size 16, window 0, causal; prefill q_len >= 17; tolerance-based FP64-oracle validation required",
++  "bf16 query/output, bf16 cache; Ornith/Qwen3.5 sibling bring-up only",
++  RAD_DOMAIN_DEVICE, R3D_PRIO_ATTN_PREFILL,
++  ROW(cAttnH256Gqa4Bf16Prefill), NOTUNE,
++  nullptr, nullptr, r3d_rad_attn_h256_gqa4_bf16_prefill, r3d_attn_h256_gqa4_prefill_scratch,
++  nullptr, nullptr, r3d_shape_attn_paged },
++
+ { "attn_paged_h256_gqa6_fp8_decode", "attn_paged", "attn",
+   "gfx11 WMMA h256/gqa6 attention, imported from libhalo",
+   "block_size 16, window 0; decode q_len 1..10, prefill q_len >= 11; "
+--- a/libr3d/r3d_rows_qualification.cpp
++++ b/libr3d/r3d_rows_qualification.cpp
+@@ -1481,6 +1481,15 @@
+     C_EQ("head_dim", 256), C_EQ("gqa", 6), C_EQ("block_size", 16),
+     C_EQ("window", 0), C_EQ("causal", 1), C_GE("q_len", 11) };
+ 
++static const RadConstraint cAttnH256Gqa4Bf16Decode[] = {
++    C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "bf16"),
++    C_EQ("head_dim", 256), C_EQ("gqa", 4), C_EQ("block_size", 16),
++    C_EQ("window", 0), C_EQ("causal", 1), C_GE("q_len", 1), C_LE("q_len", 16) };
++static const RadConstraint cAttnH256Gqa4Bf16Prefill[] = {
++    C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "bf16"),
++    C_EQ("head_dim", 256), C_EQ("gqa", 4), C_EQ("block_size", 16),
++    C_EQ("window", 0), C_EQ("causal", 1), C_GE("q_len", 17) };
++
+ static const RadConstraint cAttnH256Fp8Decode[] = {
+     C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "fp8_e4m3"),
+     C_EQ("head_dim", 256), C_EQ("gqa", 6), C_EQ("block_size", 16),
+@@ -2080,6 +2089,22 @@
+   ROW(cAttnH256Bf16Prefill), NOTUNE,
+   nullptr, nullptr, r3d_rad_attn_h256_bf16_prefill, r3d_attn_h256_prefill_scratch,
+   nullptr, nullptr, r3d_shape_attn_paged },
++{ "attn_paged_h256_gqa4_bf16_decode", "attn_paged", "attn",
++  "experimental gfx11 WMMA h256/gqa4 BF16 attention, GQA-specialized from the h256 body",
++  "block_size 16, window 0, causal; decode q_len 1..16; tolerance-based FP64-oracle validation required",
++  "bf16 query/output, bf16 cache; Ornith/Qwen3.5 sibling bring-up only",
++  RAD_DOMAIN_DEVICE, R3D_PRIO_ATTN_DECODE,
++  ROW(cAttnH256Gqa4Bf16Decode), NOTUNE,
++  nullptr, nullptr, r3d_rad_attn_h256_gqa4_bf16_decode, r3d_attn_h256_gqa4_decode_scratch,
++  nullptr, nullptr, r3d_shape_attn_paged },
++{ "attn_paged_h256_gqa4_bf16_prefill", "attn_paged", "attn",
++  "experimental gfx11 WMMA h256/gqa4 BF16 attention, GQA-specialized from the h256 body",
++  "block_size 16, window 0, causal; prefill q_len >= 17; tolerance-based FP64-oracle validation required",
++  "bf16 query/output, bf16 cache; Ornith/Qwen3.5 sibling bring-up only",
++  RAD_DOMAIN_DEVICE, R3D_PRIO_ATTN_PREFILL,
++  ROW(cAttnH256Gqa4Bf16Prefill), NOTUNE,
++  nullptr, nullptr, r3d_rad_attn_h256_gqa4_bf16_prefill, r3d_attn_h256_gqa4_prefill_scratch,
++  nullptr, nullptr, r3d_shape_attn_paged },
+ { "attn_paged_h256_gqa6_fp8_decode", "attn_paged", "attn",
+   "gfx11 WMMA h256/gqa6 attention, imported from libhalo",
+   "block_size 16, window 0; decode q_len 1..10, prefill q_len >= 11; "
+--- a/libr3d/tests/h256_gpu.cpp
++++ b/libr3d/tests/h256_gpu.cpp
+@@ -1,5 +1,8 @@
+ // Standalone qualification runner: link only the migrated attention unit and HIP runtime.
+ // Run explicitly with --run-gpu on gfx1100/1101/1102. This is not a performance benchmark.
++#ifndef R3D_TEST_GQA
++#define R3D_TEST_GQA 6
++#endif
+ #include "r3d_plugin.h"
+ #include <hip/hip_runtime.h>
+ #include <algorithm>
+@@ -54,7 +57,7 @@
+ static unsigned random32(){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return rng;}
+ 
+ static void run_case(int n,bool fp8,bool ragged,bool causal,bool scratch,int splits,int declared_ctx=0) {
+-    constexpr int ns=2,kh=2,qh=12,hd=256,bs=16;
++    constexpr int ns=2,kh=2,gqa=R3D_TEST_GQA,qh=kh*gqa,hd=256,bs=16;
+     int qlens[ns]={n,ragged?std::max(1,n-3):n};
+     int lengths[ns]={n+65,qlens[1]+33};
+     int cu[3]={0,qlens[0],qlens[0]+qlens[1]};
+@@ -80,12 +83,12 @@
+         std::vector<double> score(end);double mx=-1e300,sum=0;
+         const size_t base=((size_t)(cu[s]+qi)*qh+h)*hd;
+         for(int k=0;k<end;++k){
+-            double dot=0;for(int d=0;d<hd;++d)dot+=widen(q[base+d])*kv(s,h/6,k,d,false);
++            double dot=0;for(int d=0;d<hd;++d)dot+=widen(q[base+d])*kv(s,h/gqa,k,d,false);
+             score[k]=dot/16;mx=std::max(mx,score[k]);
+         }
+         for(auto& x:score){x=std::exp(x-mx);sum+=x;}
+         for(int d=0;d<hd;++d){double val=0;
+-            for(int k=0;k<end;++k)val+=score[k]*kv(s,h/6,k,d,true);
++            for(int k=0;k<end;++k)val+=score[k]*kv(s,h/gqa,k,d,true);
+             ref[base+d]=val/sum;
+         }
+     }
+@@ -100,19 +103,19 @@
+     if(ragged)tensor(t[6],dev.alloc(sizeof(cu),cu),RAD_I32,{ns+1});
+     std::vector<uint16_t> out(q.size()+128,0x7fc1);
+     tensor(t[7],dev.alloc(out.size()*2,out.data()),RAD_BF16,{rows,qh,hd});
+-    RadParam p[]={RAD_INT("head_dim",hd),RAD_INT("gqa",6),RAD_INT("block_size",16),
++    RadParam p[]={RAD_INT("head_dim",hd),RAD_INT("gqa",gqa),RAD_INT("block_size",16),
+         RAD_INT("q_len",n),RAD_INT("n_head",qh),RAD_INT("max_seqs",ns),
+         RAD_INT("max_ctx",declared_ctx?declared_ctx:width*16),RAD_INT("window",0),RAD_INT("causal",causal),
+         RAD_INT("splits",splits),RAD_F64("scale",1.0/16.0)};
+     RadArgs a{};a.t=t;a.n_t=8;a.p=p;a.n_p=(int)(sizeof(p)/sizeof(p[0]));
+-    auto sizefn=n<=10?r3d_attn_h256_decode_scratch:r3d_attn_h256_prefill_scratch;
+-    auto launch=n<=10?(fp8?r3d_rad_attn_h256_fp8_decode:r3d_rad_attn_h256_bf16_decode)
++    auto sizefn=n<=64/gqa?r3d_attn_h256_decode_scratch:r3d_attn_h256_prefill_scratch;
++    auto launch=n<=64/gqa?(fp8?r3d_rad_attn_h256_fp8_decode:r3d_rad_attn_h256_bf16_decode)
+                      :(fp8?r3d_rad_attn_h256_fp8_prefill:r3d_rad_attn_h256_bf16_prefill);
+     RadArgs declaration=a;declaration.t=nullptr;declaration.n_t=0;
+     int64_t need=sizefn(&declaration);if(need<0)throw std::runtime_error("scratch declaration failed");
+-    if(n<=10 && launch(&a,nullptr)!=RAD_E_SCRATCH)throw std::runtime_error("missing scratch accepted");
+-    if(need>0 && (scratch || n<=10)) {a.scratch=dev.alloc((size_t)need);a.scratch_bytes=need;}
+-    if(n<=10){RadArgs shortbuf=a;shortbuf.scratch_bytes=0;
++    if(n<=64/gqa && launch(&a,nullptr)!=RAD_E_SCRATCH)throw std::runtime_error("missing scratch accepted");
++    if(need>0 && (scratch || n<=64/gqa)) {a.scratch=dev.alloc((size_t)need);a.scratch_bytes=need;}
++    if(n<=64/gqa){RadArgs shortbuf=a;shortbuf.scratch_bytes=0;
+         if(launch(&shortbuf,nullptr)!=RAD_E_SCRATCH)throw std::runtime_error("short scratch accepted");}
+     int rc=launch(&a,nullptr);
+     if(rc!=RAD_OK){std::fprintf(stderr,"launch failed: %d\n",rc);throw std::runtime_error("launch");}
+@@ -137,12 +140,19 @@
+         if(argc!=3)throw std::runtime_error("pass --run-gpu and libr3d DLL path");
+         HMODULE dll=LoadLibraryA(argv[2]);if(!dll)throw std::runtime_error("LoadLibrary libr3d failed");
+ #define LOAD(p,name,type) p=reinterpret_cast<type>(GetProcAddress(dll,name));if(!p)throw std::runtime_error(name)
++#if R3D_TEST_GQA == 4
++        LOAD(p_bf16_decode,"r3d_rad_attn_h256_gqa4_bf16_decode",RadLaunchFn);
++        LOAD(p_bf16_prefill,"r3d_rad_attn_h256_gqa4_bf16_prefill",RadLaunchFn);
++        LOAD(p_decode_scratch,"r3d_attn_h256_gqa4_decode_scratch",RadScratchFn);
++        LOAD(p_prefill_scratch,"r3d_attn_h256_gqa4_prefill_scratch",RadScratchFn);
++#else
+         LOAD(p_bf16_decode,"r3d_rad_attn_h256_bf16_decode",RadLaunchFn);
+         LOAD(p_bf16_prefill,"r3d_rad_attn_h256_bf16_prefill",RadLaunchFn);
+-        LOAD(p_fp8_decode,"r3d_rad_attn_h256_fp8_decode",RadLaunchFn);
+-        LOAD(p_fp8_prefill,"r3d_rad_attn_h256_fp8_prefill",RadLaunchFn);
+         LOAD(p_decode_scratch,"r3d_attn_h256_decode_scratch",RadScratchFn);
+         LOAD(p_prefill_scratch,"r3d_attn_h256_prefill_scratch",RadScratchFn);
++#endif
++        LOAD(p_fp8_decode,"r3d_rad_attn_h256_fp8_decode",RadLaunchFn);
++        LOAD(p_fp8_prefill,"r3d_rad_attn_h256_fp8_prefill",RadLaunchFn);
+ #undef LOAD
+ #endif
+         int device=0;hipcheck(hipGetDevice(&device));hipDeviceProp_t p{};hipcheck(hipGetDeviceProperties(&p,device));
+@@ -154,6 +164,14 @@
+         for(unsigned char c:uuid.bytes)std::printf("%02x",c);std::puts("");
+         size_t free=0,total=0;hipcheck(hipMemGetInfo(&free,&total));
+         if(free<total-total/10)throw std::runtime_error("GPU is not idle");
++#if R3D_TEST_GQA == 4
++        for(int n:{1,2,16,17,63,64,65,256})run_case(n,false,true,true,true,0);
++        run_case(1,false,false,true,true,1);
++        run_case(17,false,false,true,false,0);
++        run_case(65,false,false,true,false,0);
++        for(int n:{1,25,256})run_case(n,false,true,true,true,0,2048);
++        std::puts("PASS: 14 h256/gqa4 BF16 cases against an independent FP64 attention oracle");return 0;
++#else
+         for(bool fp8:{false,true}) {
+             for(int n:{1,2,10,11,63,64,65,256})run_case(n,fp8,true,true,true,0);
+             run_case(1,fp8,false,true,true,1);
+@@ -162,5 +180,6 @@
+             for(int n:{1,25,256})run_case(n,fp8,true,true,true,0,2048);
+         }
+         std::puts("PASS: 28 cases against an independent FP64 attention oracle");return 0;
++#endif
+     }catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
+ }
+--- a/libr3d/tests/h256_contract.cpp
++++ b/libr3d/tests/h256_contract.cpp
+@@ -68,5 +68,14 @@
+     {Fixture f; f.a.t=nullptr; f.a.n_t=0;
+         expect(r3d_attn_h256_scratch_contract(&f.a,true),RAD_OK,"tensorless declaration");
+         f.p[5].ival=0;expect(r3d_attn_h256_scratch_contract(&f.a,true),RAD_E_INVAL,"missing declaration inputs");}
++    for(int n:{16,17}) {
++        Fixture f(n); f.p[1].ival=4; f.p[4].ival=8;
++        f.tensor(0,RAD_BF16,{2*n,8,256}); f.tensor(7,RAD_BF16,{2*n,8,256});
++        expect(r3d_attn_h256_validate(&f.a,n<=16,RAD_BF16,4),RAD_OK,"gqa4 legal query band");
++        expect(r3d_attn_h256_validate(&f.a,n>16,RAD_BF16,4),RAD_E_SHAPE,"gqa4 wrong query band");
++        expect(r3d_attn_h256_declare(&f.a,n<=16,4),RAD_OK,"gqa4 declaration");
++    }
++    {Fixture f; f.p[1].ival=4; f.p[4].ival=8;
++        expect(r3d_attn_h256_validate(&f.a,true,RAD_BF16,6),RAD_E_SHAPE,"gqa6 rejects gqa4");}
+     std::printf("PASS: %d host admission checks (no GPU execution)\n",checks);
+ }
