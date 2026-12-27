@@ -9,6 +9,10 @@ This repository is a **GitHub mirror of the Codeberg Radiance upstream**, not a 
 - Provenance: the pinned offline archive is the same input used for the verified cleanroom build. Codeberg Git-history retrieval was not available during publication, so this mirror preserves the source tree rather than upstream Git history.
 - Upstream contribution endpoint: a native Codeberg fork and a Codeberg PR. This GitHub mirror is not the endpoint for requesting upstream merge.
 
+> **Other RDNA3 GPU users and developers are welcome to reproduce, port, and cross-validate this work in their own forks.**
+>
+> **This is an experimental release: long-term maintenance is not promised, and usability on other RDNA3 GPU models is not guaranteed.** The purpose of this release is to explore the possibility of running IQ8R quantization on more older RDNA3 GPUs and to accumulate verifiable experience in deploying local large models on a wider range of GPU models.
+
 ## Branch contract
 
 - `main`: clean source snapshot of the pinned upstream revision, with no experimental changes. The mirror commit ID is not the upstream commit ID; upstream Git history is not included.
