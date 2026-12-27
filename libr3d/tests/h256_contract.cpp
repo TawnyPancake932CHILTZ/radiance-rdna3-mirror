@@ -68,5 +68,14 @@ int main() {
     {Fixture f; f.a.t=nullptr; f.a.n_t=0;
         expect(r3d_attn_h256_scratch_contract(&f.a,true),RAD_OK,"tensorless declaration");
         f.p[5].ival=0;expect(r3d_attn_h256_scratch_contract(&f.a,true),RAD_E_INVAL,"missing declaration inputs");}
+    for(int n:{16,17}) {
+        Fixture f(n); f.p[1].ival=4; f.p[4].ival=8;
+        f.tensor(0,RAD_BF16,{2*n,8,256}); f.tensor(7,RAD_BF16,{2*n,8,256});
+        expect(r3d_attn_h256_validate(&f.a,n<=16,RAD_BF16,4),RAD_OK,"gqa4 legal query band");
+        expect(r3d_attn_h256_validate(&f.a,n>16,RAD_BF16,4),RAD_E_SHAPE,"gqa4 wrong query band");
+        expect(r3d_attn_h256_declare(&f.a,n<=16,4),RAD_OK,"gqa4 declaration");
+    }
+    {Fixture f; f.p[1].ival=4; f.p[4].ival=8;
+        expect(r3d_attn_h256_validate(&f.a,true,RAD_BF16,6),RAD_E_SHAPE,"gqa6 rejects gqa4");}
     std::printf("PASS: %d host admission checks (no GPU execution)\n",checks);
 }

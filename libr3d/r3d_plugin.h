@@ -423,6 +423,12 @@ int r3d_rad_attn_h256_fp8_prefill(const RadArgs*, RadStream);
 int64_t r3d_attn_h256_decode_scratch(const RadArgs*);
 int64_t r3d_attn_h256_prefill_scratch(const RadArgs*);
 
+/* Experimental h256/gqa4, block 16; BF16 query and BF16 cache only. */
+int r3d_rad_attn_h256_gqa4_bf16_decode(const RadArgs*, RadStream);
+int r3d_rad_attn_h256_gqa4_bf16_prefill(const RadArgs*, RadStream);
+int64_t r3d_attn_h256_gqa4_decode_scratch(const RadArgs*);
+int64_t r3d_attn_h256_gqa4_prefill_scratch(const RadArgs*);
+
 }  /* extern "C" */
 
 #endif  /* RAD_R3D_PLUGIN_H */

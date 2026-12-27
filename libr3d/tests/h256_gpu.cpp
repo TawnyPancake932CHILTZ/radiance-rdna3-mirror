@@ -1,5 +1,8 @@
 // Standalone qualification runner: link only the migrated attention unit and HIP runtime.
 // Run explicitly with --run-gpu on gfx1100/1101/1102. This is not a performance benchmark.
+#ifndef R3D_TEST_GQA
+#define R3D_TEST_GQA 6
+#endif
 #include "r3d_plugin.h"
 #include <hip/hip_runtime.h>
 #include <algorithm>
@@ -54,7 +57,7 @@ static uint32_t rng=0x19640521;
 static unsigned random32(){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;return rng;}
 
 static void run_case(int n,bool fp8,bool ragged,bool causal,bool scratch,int splits,int declared_ctx=0) {
-    constexpr int ns=2,kh=2,qh=12,hd=256,bs=16;
+    constexpr int ns=2,kh=2,gqa=R3D_TEST_GQA,qh=kh*gqa,hd=256,bs=16;
     int qlens[ns]={n,ragged?std::max(1,n-3):n};
     int lengths[ns]={n+65,qlens[1]+33};
     int cu[3]={0,qlens[0],qlens[0]+qlens[1]};
@@ -80,12 +83,12 @@ static void run_case(int n,bool fp8,bool ragged,bool causal,bool scratch,int spl
         std::vector<double> score(end);double mx=-1e300,sum=0;
         const size_t base=((size_t)(cu[s]+qi)*qh+h)*hd;
         for(int k=0;k<end;++k){
-            double dot=0;for(int d=0;d<hd;++d)dot+=widen(q[base+d])*kv(s,h/6,k,d,false);
+            double dot=0;for(int d=0;d<hd;++d)dot+=widen(q[base+d])*kv(s,h/gqa,k,d,false);
             score[k]=dot/16;mx=std::max(mx,score[k]);
         }
         for(auto& x:score){x=std::exp(x-mx);sum+=x;}
         for(int d=0;d<hd;++d){double val=0;
-            for(int k=0;k<end;++k)val+=score[k]*kv(s,h/6,k,d,true);
+            for(int k=0;k<end;++k)val+=score[k]*kv(s,h/gqa,k,d,true);
             ref[base+d]=val/sum;
         }
     }
@@ -100,19 +103,19 @@ static void run_case(int n,bool fp8,bool ragged,bool causal,bool scratch,int spl
     if(ragged)tensor(t[6],dev.alloc(sizeof(cu),cu),RAD_I32,{ns+1});
     std::vector<uint16_t> out(q.size()+128,0x7fc1);
     tensor(t[7],dev.alloc(out.size()*2,out.data()),RAD_BF16,{rows,qh,hd});
-    RadParam p[]={RAD_INT("head_dim",hd),RAD_INT("gqa",6),RAD_INT("block_size",16),
+    RadParam p[]={RAD_INT("head_dim",hd),RAD_INT("gqa",gqa),RAD_INT("block_size",16),
         RAD_INT("q_len",n),RAD_INT("n_head",qh),RAD_INT("max_seqs",ns),
         RAD_INT("max_ctx",declared_ctx?declared_ctx:width*16),RAD_INT("window",0),RAD_INT("causal",causal),
         RAD_INT("splits",splits),RAD_F64("scale",1.0/16.0)};
     RadArgs a{};a.t=t;a.n_t=8;a.p=p;a.n_p=(int)(sizeof(p)/sizeof(p[0]));
-    auto sizefn=n<=10?r3d_attn_h256_decode_scratch:r3d_attn_h256_prefill_scratch;
-    auto launch=n<=10?(fp8?r3d_rad_attn_h256_fp8_decode:r3d_rad_attn_h256_bf16_decode)
+    auto sizefn=n<=64/gqa?r3d_attn_h256_decode_scratch:r3d_attn_h256_prefill_scratch;
+    auto launch=n<=64/gqa?(fp8?r3d_rad_attn_h256_fp8_decode:r3d_rad_attn_h256_bf16_decode)
                      :(fp8?r3d_rad_attn_h256_fp8_prefill:r3d_rad_attn_h256_bf16_prefill);
     RadArgs declaration=a;declaration.t=nullptr;declaration.n_t=0;
     int64_t need=sizefn(&declaration);if(need<0)throw std::runtime_error("scratch declaration failed");
-    if(n<=10 && launch(&a,nullptr)!=RAD_E_SCRATCH)throw std::runtime_error("missing scratch accepted");
-    if(need>0 && (scratch || n<=10)) {a.scratch=dev.alloc((size_t)need);a.scratch_bytes=need;}
-    if(n<=10){RadArgs shortbuf=a;shortbuf.scratch_bytes=0;
+    if(n<=64/gqa && launch(&a,nullptr)!=RAD_E_SCRATCH)throw std::runtime_error("missing scratch accepted");
+    if(need>0 && (scratch || n<=64/gqa)) {a.scratch=dev.alloc((size_t)need);a.scratch_bytes=need;}
+    if(n<=64/gqa){RadArgs shortbuf=a;shortbuf.scratch_bytes=0;
         if(launch(&shortbuf,nullptr)!=RAD_E_SCRATCH)throw std::runtime_error("short scratch accepted");}
     int rc=launch(&a,nullptr);
     if(rc!=RAD_OK){std::fprintf(stderr,"launch failed: %d\n",rc);throw std::runtime_error("launch");}
@@ -137,12 +140,19 @@ int main(int argc,char** argv) {
         if(argc!=3)throw std::runtime_error("pass --run-gpu and libr3d DLL path");
         HMODULE dll=LoadLibraryA(argv[2]);if(!dll)throw std::runtime_error("LoadLibrary libr3d failed");
 #define LOAD(p,name,type) p=reinterpret_cast<type>(GetProcAddress(dll,name));if(!p)throw std::runtime_error(name)
+#if R3D_TEST_GQA == 4
+        LOAD(p_bf16_decode,"r3d_rad_attn_h256_gqa4_bf16_decode",RadLaunchFn);
+        LOAD(p_bf16_prefill,"r3d_rad_attn_h256_gqa4_bf16_prefill",RadLaunchFn);
+        LOAD(p_decode_scratch,"r3d_attn_h256_gqa4_decode_scratch",RadScratchFn);
+        LOAD(p_prefill_scratch,"r3d_attn_h256_gqa4_prefill_scratch",RadScratchFn);
+#else
         LOAD(p_bf16_decode,"r3d_rad_attn_h256_bf16_decode",RadLaunchFn);
         LOAD(p_bf16_prefill,"r3d_rad_attn_h256_bf16_prefill",RadLaunchFn);
-        LOAD(p_fp8_decode,"r3d_rad_attn_h256_fp8_decode",RadLaunchFn);
-        LOAD(p_fp8_prefill,"r3d_rad_attn_h256_fp8_prefill",RadLaunchFn);
         LOAD(p_decode_scratch,"r3d_attn_h256_decode_scratch",RadScratchFn);
         LOAD(p_prefill_scratch,"r3d_attn_h256_prefill_scratch",RadScratchFn);
+#endif
+        LOAD(p_fp8_decode,"r3d_rad_attn_h256_fp8_decode",RadLaunchFn);
+        LOAD(p_fp8_prefill,"r3d_rad_attn_h256_fp8_prefill",RadLaunchFn);
 #undef LOAD
 #endif
         int device=0;hipcheck(hipGetDevice(&device));hipDeviceProp_t p{};hipcheck(hipGetDeviceProperties(&p,device));
@@ -154,6 +164,14 @@ int main(int argc,char** argv) {
         for(unsigned char c:uuid.bytes)std::printf("%02x",c);std::puts("");
         size_t free=0,total=0;hipcheck(hipMemGetInfo(&free,&total));
         if(free<total-total/10)throw std::runtime_error("GPU is not idle");
+#if R3D_TEST_GQA == 4
+        for(int n:{1,2,16,17,63,64,65,256})run_case(n,false,true,true,true,0);
+        run_case(1,false,false,true,true,1);
+        run_case(17,false,false,true,false,0);
+        run_case(65,false,false,true,false,0);
+        for(int n:{1,25,256})run_case(n,false,true,true,true,0,2048);
+        std::puts("PASS: 14 h256/gqa4 BF16 cases against an independent FP64 attention oracle");return 0;
+#else
         for(bool fp8:{false,true}) {
             for(int n:{1,2,10,11,63,64,65,256})run_case(n,fp8,true,true,true,0);
             run_case(1,fp8,false,true,true,1);
@@ -162,5 +180,6 @@ int main(int argc,char** argv) {
             for(int n:{1,25,256})run_case(n,fp8,true,true,true,0,2048);
         }
         std::puts("PASS: 28 cases against an independent FP64 attention oracle");return 0;
+#endif
     }catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}
 }

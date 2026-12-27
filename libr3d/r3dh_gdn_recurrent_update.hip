@@ -225,6 +225,9 @@ struct RuConv {
   const int* cidx; int64_t ci_stride;        // conv state slot per sequence; negative is padding
   unsigned int* ctr;                      // one arrival counter per (sequence, key head)
 };
+// NORM 4's arrival counters, one per (sequence, pair of value heads), are the same block's from
+// here on: the key heads' take the entries below it. Ported from libr4d's NORM 4 group256 path.
+constexpr unsigned kRuPairCtr = 2048;
 // Max tokens per sequence for the folded convolution (preloaded into registers, static indices).
 #define RU_CVT 8
 
@@ -795,6 +798,56 @@ void r3dh_gdn_recurrent_update_kernel(const unsigned short* __restrict__ q,
     }
   }
 
+  // NORM 4: had_quant_act_i8g's codes at IQ8R's group, one scale per 256 columns of `o`: two value
+  // heads' rows. A workgroup owns one head, so the second of a pair to arrive quantises both heads'
+  // rows for every token of the sequence, from the stored bf16 `o`: each head's 128 values through
+  // r3di_hadamard in one wave (wave 0 the even head, wave 1 the odd), the amax over the pair, then
+  // amax / 127 and round-to-nearest-even. The arrival protocol and arithmetic are ported from
+  // libr4d's NORM 4 path: stores are visible device-wide before arrival, and the completing
+  // workgroup resets the counter and acquires its partner's rows.
+  if constexpr (NORM == 4) {
+    if (oq) {
+      __shared__ unsigned int s_pair;
+      __threadfence();
+      __syncthreads();
+      unsigned int* const pc = cv.ctr + kRuPairCtr + (size_t)n * (H / 2) + (hv >> 1);
+      if (tid == 0)
+        s_pair = __hip_atomic_fetch_add(pc, 1u, __ATOMIC_ACQ_REL, __HIP_MEMORY_SCOPE_AGENT);
+      __syncthreads();
+      if (s_pair == 1u) {
+        if (tid == 0) __hip_atomic_store(pc, 0u, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+        __threadfence();
+        const int hp = hv & ~1, pw = tid >> 5, pl = tid & 31;
+        for (int t = 0; t < T; ++t) {
+          const int tok = bos + t;
+          float rv[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+          if (tid < 64) {
+            const unsigned short* src = o + ((size_t)tok * H + hp + pw) * RU_V + 4 * pl;
+#pragma unroll
+            for (int j = 0; j < 4; ++j) rv[j] = bf16_to_f32(src[j]);
+            r3di_hadamard(rv, pl);
+            float m = fmaxf(fmaxf(fabsf(rv[0]), fabsf(rv[1])), fmaxf(fabsf(rv[2]), fabsf(rv[3])));
+            for (int sh = 16; sh; sh >>= 1) m = fmaxf(m, __shfl_xor(m, sh, 32));
+            if (pl == 0) wsum[pw] = m;
+          }
+          __syncthreads();
+          if (tid < 64) {
+            const float m = fmaxf(wsum[0], wsum[1]);
+            const float qs = m > 0.0f ? m * (1.0f / 127.0f) : 1.0f;
+            if (tid == 0) os[(size_t)tok * os_ld + (hp >> 1)] = qs;
+            const float inv = 1.0f / qs;
+            uint32_t pk = 0;
+#pragma unroll
+            for (int j = 0; j < 4; ++j)
+              pk |= ((uint32_t)(int)rintf(fminf(fmaxf(rv[j] * inv, -127.0f), 127.0f)) & 0xFFu) << (8 * j);
+            *(uint32_t*)(oq + (size_t)tok * oq_pitch + (size_t)(hp + pw) * RU_V + 4 * pl) = pk;
+          }
+          __syncthreads();             // wsum is reused by the next token
+        }
+      }
+    }
+  }
+
   if constexpr (CV) {
     // The last arriving reader rewrites the key head's q and k channels. The count was taken
     // before the token loop, hiding its latency.
@@ -999,6 +1052,7 @@ extern "C" int r3dh_gdn_recurrent_update_k128_v128_bf16_fp32state(
 // sharing a block must not overlap: different streams get different blocks, and launches on one
 // stream sharing an output are ordered by their dependency.
 constexpr unsigned kMaxConvCtr = 4096;
+static_assert(kRuPairCtr * 2 == kMaxConvCtr, "the pairs' counters are the block's upper half");
 
 // The blocks live as long as their output's memory: the core reports each device range it frees
 // (rad_plugin_freed below), and the blocks of outputs inside it go, since nothing launched against
@@ -1048,7 +1102,8 @@ extern "C" void rad_plugin_freed(const void* base, int64_t bytes) {
 
 // The recurrent update with gdn_conv_update folded in, decode shape only (bf16 a/b, fused row
 // norm, one workgroup per (sequence, value head)). State contract, non-temporal choice and
-// factor-block bounds are as in ru_update_launch.
+// factor-block bounds are as in ru_update_launch. `oq_i8`: E4M3 (0), int8 (1), rotated int8 (2),
+// or rotated int8 with one scale per two value heads (3).
 static int ru_conv_recurrent_launch(const RuConv& cv, const void* a, const void* b, int64_t ab_stride,
                                     const void* A_log, const void* dt_bias, void* state,
                                     int64_t st_slot, int64_t st_head, void* o, void* oq, void* os,
@@ -1065,7 +1120,10 @@ static int ru_conv_recurrent_launch(const RuConv& cv, const void* a, const void*
   const bool nt = flood <= (int64_t)RU_NT_MB * 1024 * 1024;
   const dim3 grid(N, H, 1), blk(RU_V * 2);
 #define RC_LAUNCH(NTC, ANCC, SDTC)                                                            \
-  do { if (oq_i8 == 2) RC_LAUNCH_NM(3, NTC, ANCC, SDTC); else if (oq_i8) RC_LAUNCH_NM(2, NTC, ANCC, SDTC); else RC_LAUNCH_NM(1, NTC, ANCC, SDTC); }    \
+  do { if (oq_i8 == 3) RC_LAUNCH_NM(4, NTC, ANCC, SDTC);                                      \
+       else if (oq_i8 == 2) RC_LAUNCH_NM(3, NTC, ANCC, SDTC);                                 \
+       else if (oq_i8) RC_LAUNCH_NM(2, NTC, ANCC, SDTC);                                      \
+       else RC_LAUNCH_NM(1, NTC, ANCC, SDTC); }                                               \
   while (0)
 #define RC_LAUNCH_NM(NM, NTC, ANCC, SDTC)                                                     \
   hipLaunchKernelGGL((r3dh_gdn_recurrent_update_kernel<1, NM, 1, NTC, ANCC, 0, SDTC, 1>),       \
@@ -1237,7 +1295,6 @@ static int gdn_conv_recurrent_entry(const RadArgs* a, RadStream s, bool had) {
         return R3DH_NO(RAD_E_INVAL);
     if ((oq != nullptr) != (os != nullptr)) return R3DH_NO(RAD_E_INVAL);
     if (had && (!oq || oq->dtype != RAD_I8)) return R3DH_NO(RAD_E_INVAL);
-    if (had && r3dh_geti_or(a,"group",128)!=128) return R3DH_NO(RAD_E_UNSUPPORTED);
     if (x->rank != 2 || cst->rank != 3 || o->rank != 3 || ta->rank != 2 || tb->rank != 2)
         return R3DH_NO(RAD_E_SHAPE);
     if (state->rank < 2 || sidx->rank < 1 || cidx->rank < 1) return R3DH_NO(RAD_E_SHAPE);
@@ -1261,6 +1318,14 @@ static int gdn_conv_recurrent_entry(const RadArgs* a, RadStream s, bool had) {
     const long long nhv = r3dh_geti_or(a, "n_head_v", 0);
     if (nhv > 0 && nhv != H) return R3DH_NO(RAD_E_SHAPE);
     if ((long long)N * Hg > (long long)kMaxConvCtr) return R3DH_NO(RAD_E_SHAPE);
+    /* `group` 256 (the `_had` op alone): one scale per two value heads, whose arrival counters
+     * share the block with the key heads'. */
+    const long long qgrp = r3dh_geti_or(a, "group", RU_V);
+    const bool wide = had && qgrp == 2 * RU_V;
+    if (had && qgrp != RU_V && !wide) return R3DH_NO(RAD_E_UNSUPPORTED);
+    if (wide && (H % 2 || (long long)N * Hg > (long long)kRuPairCtr ||
+                 (long long)N * (H / 2) > (long long)kRuPairCtr))
+        return R3DH_NO(RAD_E_SHAPE);
 
     const long long xpitch = r3dh_row_pitch(x);
     if (xpitch < 0) return R3DH_NO(RAD_E_STRIDE);
@@ -1314,7 +1379,7 @@ static int gdn_conv_recurrent_entry(const RadArgs* a, RadStream s, bool had) {
         os ? (int64_t)r3dh_row_pitch(os) : 0, cu->data, sidx->data, (int64_t)sidx->stride[0],
         nacc ? nacc->data : nullptr, z->data, (int64_t)z_row, nw->data, neps, nact, N, (int)H,
         (int)Hg, scale, thr, state->dtype == RAD_F16 ? 1 : 0, s,
-        had ? 2 : oq && oq->dtype == RAD_I8 ? 1 : 0, anc != 0);
+        wide ? 3 : had ? 2 : oq && oq->dtype == RAD_I8 ? 1 : 0, anc != 0);
 }
 
 extern "C" int r3dh_rad_gdn_conv_recurrent_update(const RadArgs* a, RadStream s) {

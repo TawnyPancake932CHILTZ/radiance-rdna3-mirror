@@ -79,6 +79,7 @@ set(R3D_UNITS
   # cache. The walk is shared; the tile is what a workgroup stages once and every wave consumes.
   "r3d_attn_paged_h128|"
   "r3d_attn_paged_h256_gqa6|"
+  "r3d_attn_paged_h256_gqa4|"
   # The sampler's spine: the row's top-R in one scan, and the stages that turn the candidate plane
   # the top-R produces into one token -- argmax, temp, top-k, the draw, and the four narrowings.
   "r3d_sample_f32|"
@@ -173,6 +174,7 @@ if(R3D_QUALIFY_QWEN_IQR)
     "r3d_gemm_bf16_nt_m16_wmma|"
     "r3d_gemm_bf16_nt_m64_wmma|"
     "r3d_attn_paged_h256_gqa6|"
+    "r3d_attn_paged_h256_gqa4|"
     "r3dh_gdn_kkt_solve|"
     "r3dh_gdn_chunk_scan|"
     "r3dh_gdn_recurrent_update|"

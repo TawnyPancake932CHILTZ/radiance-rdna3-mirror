@@ -1482,6 +1482,15 @@ static const RadConstraint cAttnH256Bf16Prefill[] = {
     C_EQ("head_dim", 256), C_EQ("gqa", 6), C_EQ("block_size", 16),
     C_EQ("window", 0), C_EQ("causal", 1), C_GE("q_len", 11) };
 
+static const RadConstraint cAttnH256Gqa4Bf16Decode[] = {
+    C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "bf16"),
+    C_EQ("head_dim", 256), C_EQ("gqa", 4), C_EQ("block_size", 16),
+    C_EQ("window", 0), C_EQ("causal", 1), C_GE("q_len", 1), C_LE("q_len", 16) };
+static const RadConstraint cAttnH256Gqa4Bf16Prefill[] = {
+    C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "bf16"),
+    C_EQ("head_dim", 256), C_EQ("gqa", 4), C_EQ("block_size", 16),
+    C_EQ("window", 0), C_EQ("causal", 1), C_GE("q_len", 17) };
+
 static const RadConstraint cAttnH256Fp8Decode[] = {
     C_IN("q_dtype", "bf16"), C_IN("kv_dtype", "fp8_e4m3"),
     C_EQ("head_dim", 256), C_EQ("gqa", 6), C_EQ("block_size", 16),
@@ -2456,7 +2465,7 @@ static const RadKernelInfo kKernels[] = {
   nullptr, nullptr },
 
 { "gdn_conv_recurrent_update_had_k128_v128", "gdn_conv_recurrent_update_had", "gdn",
-  "Fused recurrent output and Hadamard int8 quantization", "128-wide group", "BF16 round trip before FWHT",
+  "Fused recurrent output and Hadamard int8 quantization", "128- or 256-wide scale group", "BF16 round trip before FWHT128 per head",
   RAD_DOMAIN_DEVICE, 60, ROW(cGdnConvRecurrent), NOTUNE,
   nullptr, nullptr, r3dh_rad_gdn_conv_recurrent_update_had },
 { "gdn_conv_recurrent_update_k128_v128", "gdn_conv_recurrent_update", "gdn",
@@ -2721,6 +2730,23 @@ static const RadKernelInfo kKernels[] = {
   RAD_DOMAIN_DEVICE, R3D_PRIO_ATTN_PREFILL,
   ROW(cAttnH256Bf16Prefill), NOTUNE,
   nullptr, nullptr, r3d_rad_attn_h256_bf16_prefill, r3d_attn_h256_prefill_scratch,
+  nullptr, nullptr, r3d_shape_attn_paged },
+
+{ "attn_paged_h256_gqa4_bf16_decode", "attn_paged", "attn",
+  "experimental gfx11 WMMA h256/gqa4 BF16 attention, GQA-specialized from the h256 body",
+  "block_size 16, window 0, causal; decode q_len 1..16; tolerance-based FP64-oracle validation required",
+  "bf16 query/output, bf16 cache; Ornith/Qwen3.5 sibling bring-up only",
+  RAD_DOMAIN_DEVICE, R3D_PRIO_ATTN_DECODE,
+  ROW(cAttnH256Gqa4Bf16Decode), NOTUNE,
+  nullptr, nullptr, r3d_rad_attn_h256_gqa4_bf16_decode, r3d_attn_h256_gqa4_decode_scratch,
+  nullptr, nullptr, r3d_shape_attn_paged },
+{ "attn_paged_h256_gqa4_bf16_prefill", "attn_paged", "attn",
+  "experimental gfx11 WMMA h256/gqa4 BF16 attention, GQA-specialized from the h256 body",
+  "block_size 16, window 0, causal; prefill q_len >= 17; tolerance-based FP64-oracle validation required",
+  "bf16 query/output, bf16 cache; Ornith/Qwen3.5 sibling bring-up only",
+  RAD_DOMAIN_DEVICE, R3D_PRIO_ATTN_PREFILL,
+  ROW(cAttnH256Gqa4Bf16Prefill), NOTUNE,
+  nullptr, nullptr, r3d_rad_attn_h256_gqa4_bf16_prefill, r3d_attn_h256_gqa4_prefill_scratch,
   nullptr, nullptr, r3d_shape_attn_paged },
 
 { "attn_paged_h256_gqa6_fp8_decode", "attn_paged", "attn",

@@ -29,10 +29,13 @@
 
 /* Checks libr3da's compiled-in geometry against the row table, so a libr3da rebuilt for a
  * different head size cannot silently change what the rows mean. */
+#ifndef R3DA_ATTN_GQA
+#define R3DA_ATTN_GQA 6
+#endif
 static inline int check_dims_once() {
     int hd = 0, gqa = 0, bs = 0, rows = 0;
     r3da_attn_dims(&hd, &gqa, &bs, &rows);
-    return (hd == 256 && gqa == 6 && bs == 16 && rows == 64) ? RAD_OK : RAD_E_SHAPE;
+    return (hd == 256 && gqa == R3DA_ATTN_GQA && bs == 16 && rows == 64) ? RAD_OK : RAD_E_SHAPE;
 }
 
 /* Operand indices, from oAttnPaged in r3da_rows.cpp. */

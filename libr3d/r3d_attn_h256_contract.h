@@ -11,13 +11,14 @@ static inline bool r3d_attn_h256_extent(long long tokens, long long heads, bool 
     return tokens > 0 && heads > 0 && heads <= 65535 && tokens <= limit / heads;
 }
 
-static inline int r3d_attn_h256_params(const RadArgs* a, bool decode) {
-    if (!a) return RAD_E_INVAL;
-    if (r3d_geti_or(a, "head_dim", 0) != 256 || r3d_geti_or(a, "gqa", 0) != 6 ||
+static inline int r3d_attn_h256_params(const RadArgs* a, bool decode, int expected_gqa = 6) {
+    if (!a || expected_gqa <= 0 || expected_gqa > 64) return RAD_E_INVAL;
+    if (r3d_geti_or(a, "head_dim", 0) != 256 || r3d_geti_or(a, "gqa", 0) != expected_gqa ||
         r3d_geti_or(a, "block_size", 16) != 16 || r3d_geti_or(a, "window", 0) != 0)
         return RAD_E_SHAPE;
     const auto q = r3d_geti_or(a, "q_len", 0);
-    if (q < 1 || q > INT_MAX / 256 || (decode ? q > 10 : q < 11)) return RAD_E_SHAPE;
+    const auto max_decode_q = 64 / expected_gqa;
+    if (q < 1 || q > INT_MAX / 256 || (decode ? q > max_decode_q : q <= max_decode_q)) return RAD_E_SHAPE;
     const auto causal = r3d_geti_or(a, "causal", 1);
     if (causal != 0 && causal != 1) return RAD_E_INVAL;
     // Match the imported upstream rows: this path is qualified for causal attention.
@@ -30,21 +31,21 @@ static inline int r3d_attn_h256_params(const RadArgs* a, bool decode) {
 }
 
 // Scratch hooks are also called at declare time with parameters but no tensors.
-static inline int r3d_attn_h256_declare(const RadArgs* a, bool decode) {
-    const int rc = r3d_attn_h256_params(a, decode);
+static inline int r3d_attn_h256_declare(const RadArgs* a, bool decode, int expected_gqa = 6) {
+    const int rc = r3d_attn_h256_params(a, decode, expected_gqa);
     if (rc != RAD_OK) return rc;
     const auto nh = r3d_geti_or(a, "n_head", 0);
     const auto ns = r3d_geti_or(a, "max_seqs", 0);
     const auto ctx = r3d_geti_or(a, "max_ctx", 0);
-    if (nh <= 0 || nh > 65535 || nh % 6 || ns <= 0 || ns > 65535 ||
+    if (nh <= 0 || nh > 65535 || nh % expected_gqa || ns <= 0 || ns > 65535 ||
         ctx <= 0 || ctx > INT_MAX - 64 ||
         !r3d_attn_h256_extent(ns * r3d_geti_or(a, "q_len", 0), nh, decode))
         return RAD_E_SHAPE;
     return RAD_OK;
 }
 
-static inline int r3d_attn_h256_validate(const RadArgs* a, bool decode, uint32_t kv_dtype) {
-    const int rc = r3d_attn_h256_params(a, decode);
+static inline int r3d_attn_h256_validate(const RadArgs* a, bool decode, uint32_t kv_dtype, int expected_gqa = 6) {
+    const int rc = r3d_attn_h256_params(a, decode, expected_gqa);
     if (rc != RAD_OK) return rc;
     const int required[] = {0, 1, 2, 3, 7};
     for (int i : required) {
@@ -65,7 +66,7 @@ static inline int r3d_attn_h256_validate(const RadArgs* a, bool decode, uint32_t
         bt->dtype != RAD_I32 || seq->dtype != RAD_I32) return RAD_E_DTYPE;
     if ((q->rank != 2 && q->rank != 3) || kv->rank != 4 || bt->rank != 2 || seq->rank != 1 ||
         kv->shape[2] != 16 || kv->shape[3] != 512) return RAD_E_SHAPE;
-    const auto heads = kv->shape[1] * 6;
+    const auto heads = kv->shape[1] * expected_gqa;
     if (!r3d_attn_h256_extent(q->shape[0], heads, decode) || bt->shape[0] > 65535)
         return RAD_E_SHAPE;
     if ((q->rank == 3 && (q->shape[1] != heads || q->shape[2] != 256)) ||
@@ -96,11 +97,11 @@ static inline int r3d_attn_h256_validate(const RadArgs* a, bool decode, uint32_t
     return RAD_OK;
 }
 
-static inline int r3d_attn_h256_scratch_contract(const RadArgs* a, bool decode) {
+static inline int r3d_attn_h256_scratch_contract(const RadArgs* a, bool decode, int expected_gqa = 6) {
     if (r3d_geti_or(a, "n_head", 0) > 0 && r3d_geti_or(a, "max_seqs", 0) > 0)
-        return r3d_attn_h256_declare(a, decode);
+        return r3d_attn_h256_declare(a, decode, expected_gqa);
     const auto* kv = a ? r3d_opt(a, 1) : nullptr;
     if (!kv) return RAD_E_INVAL;
     if (kv->dtype != RAD_BF16 && kv->dtype != RAD_F8E4M3) return RAD_E_DTYPE;
-    return r3d_attn_h256_validate(a, decode, kv->dtype);
+    return r3d_attn_h256_validate(a, decode, kv->dtype, expected_gqa);
 }
